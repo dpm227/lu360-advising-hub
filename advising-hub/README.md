@@ -70,7 +70,12 @@ NEXTAUTH_URL="http://localhost:3000"
 NEXTAUTH_SECRET="replace-with-a-long-random-secret"
 GOOGLE_CLIENT_ID="your-google-oauth-client-id"
 GOOGLE_CLIENT_SECRET="your-google-oauth-client-secret"
+ADVISOR_EMAILS="advisor1@lehigh.edu,advisor2@lehigh.edu"
 ```
+
+`ADVISOR_EMAILS` is a comma-separated list of email addresses that should have advisor access. Configure it in local `.env` and in the production environment. Advisor access is also granted to users with a seeded `Advisor` record.
+
+To revoke an advisor, remove their email from `ADVISOR_EMAILS` and delete their `Advisor` row. The change takes effect the next time they sign in. Either the email allowlist entry or the `Advisor` row grants advisor access.
 
 In Google Cloud Console, configure the OAuth client with this redirect URI:
 

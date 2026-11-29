@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { signIn } from "next-auth/react";
+import { getAuthLandingUrl } from "@/lib/auth-redirect";
 
 type GoogleSignInButtonProps = {
   callbackUrl?: string;
@@ -23,7 +24,10 @@ export function GoogleSignInButton({
     setError(false);
 
     try {
-      await signIn("google", { callbackUrl: callbackUrl ?? window.location.href });
+      const nextPath = `${window.location.pathname}${window.location.search}`;
+      await signIn("google", {
+        callbackUrl: callbackUrl ?? getAuthLandingUrl(nextPath),
+      });
     } catch {
       pendingRef.current = false;
       setIsPending(false);

@@ -3,40 +3,69 @@ import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma-client";
 
-export async function requireAdvisor() {
+type AdvisorAccess =
+  | {
+      userId: string;
+      role: "ADMIN";
+      advisor: null;
+    }
+  | {
+      userId: string;
+      role: "ADVISOR";
+      advisor: NonNullable<Awaited<ReturnType<typeof findAdvisorForUser>>>;
+    };
+
+async function findAdvisorForUser(userId: string) {
+  return prisma.advisor.findUnique({ where: { userId } });
+}
+
+type AdvisorAccessResult =
+  | { status: "unauthenticated" }
+  | { status: "forbidden" }
+  | { status: "authorized"; access: AdvisorAccess };
+
+export async function getAdvisorApiAccess(): Promise<AdvisorAccessResult> {
   const session = await getServerSession(authOptions);
 
   if (!session?.user?.id) {
-    redirect("/signin");
-  }
-
-  if (session.user.role !== "ADVISOR" && session.user.role !== "ADMIN") {
-    redirect("/");
+    return { status: "unauthenticated" };
   }
 
   if (session.user.role === "ADMIN") {
     return {
-      userId: session.user.id,
-      role: "ADMIN" as const,
-      advisor: null,
+      status: "authorized",
+      access: { userId: session.user.id, role: "ADMIN", advisor: null },
     };
   }
 
-  const advisor = await prisma.advisor.findUnique({
-    where: {
-      userId: session.user.id,
-    },
-  });
+  if (session.user.role !== "ADVISOR") {
+    return { status: "forbidden" };
+  }
+
+  const advisor = await findAdvisorForUser(session.user.id);
 
   if (!advisor) {
-    redirect("/");
+    return { status: "forbidden" };
   }
 
   return {
-    userId: session.user.id,
-    role: "ADVISOR" as const,
-    advisor,
+    status: "authorized",
+    access: { userId: session.user.id, role: "ADVISOR", advisor },
   };
+}
+
+export async function requireAdvisor(): Promise<AdvisorAccess> {
+  const result = await getAdvisorApiAccess();
+
+  if (result.status === "unauthenticated") {
+    redirect("/signin");
+  }
+
+  if (result.status === "forbidden") {
+    redirect("/");
+  }
+
+  return result.access;
 }
 
 export class AdvisorForbiddenError extends Error {
@@ -71,37 +100,4 @@ export async function assertAdvisorCanViewStudent(
   ) {
     throw new AdvisorForbiddenError();
   }
-}
-export async function getAdvisorApiAccess() {
-  const session = await getServerSession(authOptions);
-
-  if (!session?.user?.id) {
-    return null;
-  }
-
-  if (session.user.role === "ADMIN") {
-    return {
-      userId: session.user.id,
-      role: "ADMIN" as const,
-      advisor: null,
-    };
-  }
-
-  if (session.user.role !== "ADVISOR") {
-    return null;
-  }
-
-  const advisor = await prisma.advisor.findUnique({
-    where: { userId: session.user.id },
-  });
-
-  if (!advisor) {
-    return null;
-  }
-
-  return {
-    userId: session.user.id,
-    role: "ADVISOR" as const,
-    advisor,
-  };
 }

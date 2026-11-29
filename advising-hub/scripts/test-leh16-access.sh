@@ -169,7 +169,7 @@ check_status \
 
 check_status \
   "Student denied advisor API access" \
-  401 \
+  403 \
   "${PREFIX}-student-token" \
   "/api/advisor/students/${PREFIX}-student-a/access"
 

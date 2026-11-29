@@ -75,20 +75,22 @@ export const authOptions: NextAuthOptions = {
         select: { id: true },
       });
 
-      if (
-        isAdvisorEmail(user.email) ||
-        seededAdvisor !== null ||
-        existingUser?.role === "ADVISOR"
-      ) {
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { role: "ADVISOR" },
-        });
-
+      if (isAdvisorEmail(user.email) || seededAdvisor !== null) {
+        await prisma.$transaction([
+          prisma.user.update({
+            where: { id: user.id },
+            data: { role: "ADVISOR" },
+          }),
+          prisma.student.deleteMany({ where: { userId: user.id } }),
+        ]);
         await ensureAdvisorForUser(identity);
         return;
       }
 
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { role: "STUDENT" },
+      });
       await ensureStudentForUser(identity);
     },
   },

@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma-client";
+import { getAuthLandingUrl } from "@/lib/auth-redirect";
 
 export async function proxy(request: NextRequest) {
+  // These are the default NextAuth v4 cookie names. Keep them aligned if the
+  // NextAuth cookie configuration is customized.
   const sessionToken =
     request.cookies.get("__Secure-next-auth.session-token")?.value ??
     request.cookies.get("next-auth.session-token")?.value;
 
   if (!sessionToken) {
-    return NextResponse.redirect(new URL("/signin", request.url));
+    return redirectToSignIn(request);
   }
 
   const session = await prisma.session.findUnique({
@@ -20,7 +23,7 @@ export async function proxy(request: NextRequest) {
   });
 
   if (!session || session.expires <= new Date()) {
-    return NextResponse.redirect(new URL("/signin", request.url));
+    return redirectToSignIn(request);
   }
 
   if (
@@ -31,6 +34,13 @@ export async function proxy(request: NextRequest) {
   }
 
   return NextResponse.next();
+}
+
+function redirectToSignIn(request: NextRequest) {
+  const signInUrl = new URL("/signin", request.url);
+  const nextPath = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+  signInUrl.searchParams.set("callbackUrl", getAuthLandingUrl(nextPath));
+  return NextResponse.redirect(signInUrl);
 }
 
 export const config = {

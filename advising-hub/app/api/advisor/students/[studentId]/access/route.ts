@@ -13,19 +13,26 @@ export async function GET(
   _request: Request,
   context: RouteContext,
 ) {
-  const access = await getAdvisorApiAccess();
+  const result = await getAdvisorApiAccess();
 
-  if (!access) {
+  if (result.status === "unauthenticated") {
     return NextResponse.json(
       { error: "Unauthorized" },
       { status: 401 },
     );
   }
 
+  if (result.status === "forbidden") {
+    return NextResponse.json(
+      { error: "Forbidden" },
+      { status: 403 },
+    );
+  }
+
   const { studentId } = await context.params;
 
   try {
-    await assertAdvisorCanViewStudent(access, studentId);
+    await assertAdvisorCanViewStudent(result.access, studentId);
 
     return new Response(null, { status: 204 });
   } catch (error) {
