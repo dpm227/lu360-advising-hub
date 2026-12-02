@@ -30,8 +30,8 @@ import {
 import {
   type ChatProfileUpdate,
   type ChatProfileUpdateCard,
-  detectProgramParticipationUpdates,
-  splitChatClauses,
+  findProgramMention,
+  splitAdvisorRequest,
 } from "@/lib/chat-profile-updates";
 
 type ChatRequest = {
@@ -793,19 +793,6 @@ function localAdvisorResponse(
   return localProgramAnswer(message, profile, catalog, experiences);
 }
 
-function splitAdvisorRequest(message: string, catalog: ProgramRecord[]) {
-  const requestClauses: string[] = [];
-  const updates: ChatProfileUpdate[] = [];
-  for (const clause of splitChatClauses(message)) {
-    const detected = detectProgramParticipationUpdates(clause, catalog);
-    updates.push(...detected);
-    if (!detected.length) {
-      requestClauses.push(clause);
-    }
-  }
-  return { request: updates.length ? requestClauses.join(" ") : message, updates };
-}
-
 function localProgramAnswer(
   message: string,
   profile: StudentProfile,
@@ -865,6 +852,7 @@ function localProgramAnswer(
     catalog.find((program) =>
       lowered.includes(program.slug.replaceAll("-", " ")),
     ) ??
+    findProgramMention(message, catalog) ??
     (lowered.includes("marcon")
       ? catalog.find((program) => program.slug === "marcon-fellows")
       : undefined);

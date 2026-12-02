@@ -16,13 +16,6 @@ export type ChatProfileUpdateCard = ChatProfileUpdate & {
   state: "pending" | "saved" | "dismissed";
 };
 
-export function splitChatClauses(message: string) {
-  return message
-    .split(/(?<=[.!?;])\s+|\n+|,?\s+and\s+(?=(?:can|could|would|will)\s+you\b)/i)
-    .map((clause) => clause.trim())
-    .filter(Boolean);
-}
-
 const STATUS_PATTERNS: Array<{
   status: ProgramParticipationStatus;
   pattern: RegExp;
@@ -53,6 +46,16 @@ const STATUS_PATTERNS: Array<{
   },
 ];
 
+const clauseBoundary = new RegExp(
+  [
+    "(?<=[.!?;])\\s+",
+    "\\n+",
+    "(?:,?\\s+(?:and|but)\\s+|,\\s*)(?=(?:is|are|was|were|do|does|did|can|could|would|will|what|when|where|how|why|which)\\b)",
+    `(?:,?\\s+(?:and|but)\\s+|,\\s*)(?=${STATUS_PATTERNS.map(({ pattern }) => pattern.source).join("|")})`,
+  ].join("|"),
+  "i",
+);
+
 function normalize(value: string) {
   return value
     .toLowerCase()
@@ -73,12 +76,45 @@ function aliasesFor(program: ParticipationProgram) {
   ].map(normalize);
 }
 
-function messageMentionsProgram(message: string, program: ParticipationProgram) {
+export function findProgramMention<T extends ParticipationProgram>(
+  message: string,
+  catalog: T[],
+) {
   const normalizedMessage = ` ${normalize(message)} `;
 
-  return aliasesFor(program).some(
-    (alias) => alias.length > 1 && normalizedMessage.includes(` ${alias} `),
+  return catalog.find((program) =>
+    aliasesFor(program).some(
+      (alias) => alias.length > 1 && normalizedMessage.includes(` ${alias} `),
+    ),
   );
+}
+
+function participationTargets(
+  phrase: string,
+  catalog: ParticipationProgram[],
+) {
+  const aliases = catalog
+    .flatMap((program) => aliasesFor(program).map((alias) => ({ alias, program })))
+    .filter(({ alias }) => alias.length > 1)
+    .sort((a, b) => b.alias.length - a.alias.length);
+  const programs: ParticipationProgram[] = [];
+  let remaining = normalize(phrase);
+
+  while (remaining) {
+    const startsWithAlias = ({ alias }: (typeof aliases)[number]) =>
+      remaining === alias || remaining.startsWith(`${alias} `);
+    let match = aliases.find(startsWithAlias);
+    if (!match) {
+      remaining = remaining.replace(/^(?:(?:from|by) )?(?:the )?/, "");
+      match = aliases.find(startsWithAlias);
+    }
+    if (!match) break;
+
+    programs.push(match.program);
+    const rest = remaining.slice(match.alias.length);
+    remaining = rest.startsWith(" and ") ? rest.slice(" and ".length) : "";
+  }
+  return programs;
 }
 
 function termFromMessage(message: string) {
@@ -101,49 +137,26 @@ function likedFromMessage(message: string) {
   return null;
 }
 
-export function detectProgramParticipationUpdates(
-  message: string,
+function detectClauseUpdates(
+  clause: string,
   catalog: ParticipationProgram[],
 ): ChatProfileUpdate[] {
-  if (
-    /\b(?:i|we)\s+(?:did not|didn't|have not|haven't|never)\b/i.test(
-      message,
-    )
-  ) {
-    return [];
-  }
+  if (clause.endsWith("?")) return [];
 
-  const status = STATUS_PATTERNS.find(({ pattern }) => pattern.test(message))
-    ?.status;
+  for (const { status, pattern } of STATUS_PATTERNS) {
+    const match = pattern.exec(clause);
+    if (!match) continue;
 
-  if (!status) {
-    return [];
-  }
+    const targets = participationTargets(
+      clause.slice(match.index + match[0].length),
+      catalog,
+    );
+    if (!targets.length) continue;
 
-  const liked = likedFromMessage(message);
-  const reflection = liked === null ? null : message.trim().slice(0, 1000);
-  const term = termFromMessage(message);
-
-  const normalizedMessage = ` ${normalize(message)} `;
-
-  return catalog
-    .filter((program) => {
-      if (!messageMentionsProgram(message, program)) {
-        return false;
-      }
-
-      if (
-        status === "COMPLETED" &&
-        /\b(?:i|we)\s+did\b/i.test(message)
-      ) {
-        return aliasesFor(program).some((alias) =>
-          normalizedMessage.includes(` i did ${alias} `),
-        );
-      }
-
-      return true;
-    })
-    .map((program) => ({
+    const liked = likedFromMessage(clause);
+    const reflection = liked === null ? null : clause.slice(0, 1000);
+    const term = termFromMessage(clause);
+    return targets.map((program) => ({
       kind: "PROGRAM_PARTICIPATION",
       programSlug: program.slug,
       programTitle: program.title,
@@ -152,4 +165,28 @@ export function detectProgramParticipationUpdates(
       reflection,
       liked,
     }));
+  }
+  return [];
+}
+
+export function splitAdvisorRequest(
+  message: string,
+  catalog: ParticipationProgram[],
+) {
+  const requestClauses: string[] = [];
+  const updates = new Map<string, ChatProfileUpdate>();
+
+  for (const part of message.split(clauseBoundary)) {
+    const clause = part.trim();
+    if (!clause) continue;
+
+    const detected = detectClauseUpdates(clause, catalog);
+    if (!detected.length) requestClauses.push(clause);
+    for (const update of detected) updates.set(update.programSlug, update);
+  }
+
+  return {
+    request: updates.size ? requestClauses.join(" ") : message,
+    updates: [...updates.values()],
+  };
 }
