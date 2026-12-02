@@ -42,10 +42,14 @@ export function DiscoverCarousel({
   chatRecommended,
   experiences,
 }: DiscoverCarouselProps) {
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedSlug, setSelectedSlug] = useState(programs[0]?.program.slug);
   const [savedBySlug, setSavedBySlug] = useState<Record<string, boolean>>({});
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const selectedIndex = Math.max(
+    0,
+    programs.findIndex(({ program }) => program.slug === selectedSlug),
+  );
   const selectedMatch = programs[selectedIndex];
   const selectedProgram = selectedMatch?.program;
   const selectedChatRecommendation = selectedProgram
@@ -57,7 +61,7 @@ export function DiscoverCarousel({
 
   function selectProgram(index: number) {
     const nextIndex = (index + programs.length) % programs.length;
-    setSelectedIndex(nextIndex);
+    setSelectedSlug(programs[nextIndex].program.slug);
     // Mobile controls live in the detail tile; never scroll the page to a hidden thumbnail.
     if (window.matchMedia(MOBILE_QUERY).matches) return;
     itemRefs.current[nextIndex]?.scrollIntoView({

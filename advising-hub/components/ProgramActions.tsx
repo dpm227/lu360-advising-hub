@@ -2,7 +2,8 @@
 
 import { signIn, useSession } from "next-auth/react";
 import Link from "next/link";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useState, useTransition } from "react";
 import {
   type ProgramParticipationStatus,
   type StudentProgramExperience,
@@ -35,10 +36,14 @@ export function ProgramActions({
   hideChatAction = false,
 }: ProgramActionsProps) {
   const { status: sessionStatus } = useSession();
+  const router = useRouter();
+  const isDiscover = usePathname() === "/";
   const [localSaved, setSaved] = useState(initialSaved);
   const saved = savedOverride ?? localSaved;
   const [isBusy, setIsBusy] = useState(false);
-  const [experience, setExperience] = useState(initialExperience);
+  const [isRefreshing, startRefresh] = useTransition();
+  const [localExperience, setExperience] = useState(initialExperience);
+  const experience = isDiscover ? initialExperience : localExperience;
 
   async function updateProgram(action: ProgramAction) {
     if (sessionStatus !== "authenticated") {
@@ -107,7 +112,11 @@ export function ProgramActions({
       };
 
       if (payload.participation) {
-        setExperience(payload.participation);
+        if (isDiscover) {
+          startRefresh(() => router.refresh());
+        } else {
+          setExperience(payload.participation);
+        }
       }
     } finally {
       setIsBusy(false);
@@ -119,7 +128,7 @@ export function ProgramActions({
       <div className="program-actions">
         <button
           className={saved ? "program-action active" : "program-action"}
-          disabled={isBusy}
+          disabled={isBusy || isRefreshing}
           type="button"
           onClick={() => updateProgram(saved ? "unsave" : "save")}
         >
@@ -166,7 +175,7 @@ export function ProgramActions({
               ? "program-action active"
               : "program-action"
           }
-          disabled={isBusy}
+          disabled={isBusy || isRefreshing}
           onClick={() => updateParticipation("APPLIED")}
           type="button"
         >
@@ -178,7 +187,7 @@ export function ProgramActions({
               ? "program-action active"
               : "program-action"
           }
-          disabled={isBusy}
+          disabled={isBusy || isRefreshing}
           onClick={() => updateParticipation("COMPLETED")}
           type="button"
         >
