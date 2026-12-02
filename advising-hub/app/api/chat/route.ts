@@ -3,17 +3,36 @@ import { prisma as db } from "@/lib/prisma-client";
 import {
   evaluateProgramEligibility,
   rankedPrograms,
+  scoreProgram,
   type StudentProfile,
 } from "@/lib/recommendations";
 import { authOptions } from "@/lib/auth";
+import { experienceSimilarity } from "@/lib/recommendation-history";
 import { getProgramRecords } from "@/lib/program-records";
 import {
   hasGeographicConstraint,
   programMatchesRequestedRegion,
   recommendationLimitForMessage,
 } from "@/lib/chat-recommendation-policy";
-import { ChatRole, RecommendationSource } from "@prisma/client";
+import {
+  type ChatExperienceProposal,
+  ChatRole,
+  RecommendationSource,
+} from "@prisma/client";
 import { getServerSession } from "next-auth";
+import { writeProgramParticipation } from "@/lib/program-participation-service";
+import {
+  type StudentProgramExperience,
+  excludesProgramFromRecommendations,
+  parseProgramParticipationInput,
+  programParticipationStatusLabels,
+} from "@/lib/program-participation";
+import {
+  type ChatProfileUpdate,
+  type ChatProfileUpdateCard,
+  findProgramMention,
+  splitAdvisorRequest,
+} from "@/lib/chat-profile-updates";
 
 type ChatRequest = {
   message?: string;
@@ -28,6 +47,16 @@ type RecommendationReference = {
 type AdvisorResult = {
   reply: string;
   recommendations: RecommendationReference[];
+  profileUpdates?: ProfileUpdateReference[];
+};
+
+type ProfileUpdateReference = {
+  kind: "PROGRAM_PARTICIPATION";
+  programSlug: string;
+  status: StudentProgramExperience["status"];
+  term: string | null;
+  reflection: string | null;
+  liked: boolean | null;
 };
 
 type ChatRecommendation = {
@@ -82,6 +111,13 @@ type ChatStudent = {
   opportunityInterests: Array<{ opportunityType: { name: string } }>;
   keywords: Array<{ keyword: string }>;
   statuses: Array<{ statusName: string }>;
+  programParticipations: Array<{
+    status: StudentProgramExperience["status"];
+    term: string | null;
+    reflection: string | null;
+    liked: boolean | null;
+    program: { slug: string; title: string };
+  }>;
 };
 
 const generalStudentProfile: StudentProfile = {
@@ -123,8 +159,48 @@ const ADVISOR_RESPONSE_SCHEMA = {
         additionalProperties: false,
       },
     },
+    profileUpdates: {
+      type: "array",
+      description:
+        "Past or current program participation explicitly stated by the student. These are pending updates that require confirmation in the UI. Leave empty for questions, hypotheticals, or inferred participation.",
+      items: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["PROGRAM_PARTICIPATION"],
+          },
+          programSlug: {
+            type: "string",
+            description: "An exact slug from the supplied program catalog.",
+          },
+          status: {
+            type: "string",
+            enum: [
+              "APPLIED",
+              "ACCEPTED",
+              "IN_PROGRESS",
+              "COMPLETED",
+              "DECLINED",
+            ],
+          },
+          term: { type: ["string", "null"] },
+          reflection: { type: ["string", "null"] },
+          liked: { type: ["boolean", "null"] },
+        },
+        required: [
+          "kind",
+          "programSlug",
+          "status",
+          "term",
+          "reflection",
+          "liked",
+        ],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ["reply", "recommendations"],
+  required: ["reply", "recommendations", "profileUpdates"],
   additionalProperties: false,
 } as const;
 
@@ -141,6 +217,9 @@ How to guide the conversation:
 - From there, help identify programs that may match their personality, interests, goals, or constraints.
 - Students may ignore the introduction and ask specific questions about specific programs. Answer those directly.
 - Only recommend programs when the student explicitly asks for recommendations or suitable programs. Factual questions about a program should not create new recommendations.
+- Use the student's supplied participation history when it is available. Never recommend a program marked In progress or Completed, but you may reference a positive completed experience when explaining a similar recommendation.
+- When the student clearly states that they applied to, were accepted to, are participating in, completed, or were declined from a catalog program, add a PROGRAM_PARTICIPATION item to profileUpdates and ask them to confirm it in the UI. Never claim the update was already saved.
+- Leave profileUpdates empty for questions, hypothetical plans, recommendations, or participation you merely inferred. Use the exact catalog slug and preserve only term, reflection, or positive/negative sentiment that the student explicitly stated.
 - If you cannot find a working link for a specific program, send the user to https://360.lehigh.edu/.
 - Make sure students know this is a website to find programs. They need to click the "Access Database" button or the "View Program" tab to see the program information.
 
@@ -205,6 +284,21 @@ function studentToProfile(student: ChatStudent | null): StudentProfile {
   };
 }
 
+function studentToExperiences(
+  student: ChatStudent | null,
+): StudentProgramExperience[] {
+  return (
+    student?.programParticipations.map((participation) => ({
+      programSlug: participation.program.slug,
+      programTitle: participation.program.title,
+      status: participation.status,
+      term: participation.term,
+      reflection: participation.reflection,
+      liked: participation.liked,
+    })) ?? []
+  );
+}
+
 async function getSessionStudent() {
   const session = await getServerSession(authOptions);
 
@@ -218,8 +312,28 @@ async function getSessionStudent() {
       opportunityInterests: { include: { opportunityType: true } },
       keywords: true,
       statuses: true,
+      programParticipations: {
+        include: { program: { select: { slug: true, title: true } } },
+        orderBy: { updatedAt: "desc" },
+      },
     },
   });
+}
+
+function serializeProfileUpdate(
+  proposal: ChatExperienceProposal,
+): ChatProfileUpdateCard {
+  const states = { PENDING: "pending", SAVED: "saved", DISMISSED: "dismissed" } as const;
+  return {
+    kind: "PROGRAM_PARTICIPATION",
+    programSlug: proposal.programSlug,
+    programTitle: proposal.programTitle,
+    status: proposal.status,
+    term: proposal.term,
+    reflection: proposal.reflection,
+    liked: proposal.liked,
+    state: states[proposal.state],
+  };
 }
 
 export async function GET(request: Request) {
@@ -243,7 +357,12 @@ export async function GET(request: Request) {
         messages: {
           where: { role: { in: [ChatRole.USER, ChatRole.ASSISTANT] } },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-          select: { id: true, role: true, content: true },
+          select: {
+            id: true,
+            role: true,
+            content: true,
+            experienceProposals: { orderBy: { programTitle: "asc" } },
+          },
         },
       },
     });
@@ -258,11 +377,88 @@ export async function GET(request: Request) {
         id: message.id,
         role: message.role === ChatRole.USER ? "user" : "assistant",
         content: message.content,
+        profileUpdates: message.experienceProposals.map(serializeProfileUpdate),
       })),
     });
   } catch {
     return Response.json(
       { error: "Unable to load the conversation." },
+      { status: 503 },
+    );
+  }
+}
+
+export async function PATCH(request: Request) {
+  const body: unknown = await request.json().catch(() => null);
+  if (
+    !isRecord(body) ||
+    typeof body.messageId !== "string" ||
+    typeof body.programSlug !== "string" ||
+    (body.action !== "confirm" && body.action !== "dismiss")
+  ) {
+    return Response.json(
+      { error: "A pending profile update is required." },
+      { status: 400 },
+    );
+  }
+
+  const { messageId, programSlug, action } = body;
+  const nextState = action === "confirm" ? "SAVED" : "DISMISSED";
+
+  try {
+    const student = await getSessionStudent();
+    if (!student) {
+      return Response.json(
+        { error: "Sign in to update your profile." },
+        { status: 401 },
+      );
+    }
+
+    const proposal = await db.$transaction(async (transaction) => {
+      const where = {
+        chatMessageId: messageId,
+        programSlug,
+        chatMessage: { chatThread: { studentId: student.id } },
+      };
+      const updated = await transaction.chatExperienceProposal.updateMany({
+        where: { ...where, state: "PENDING" },
+        data: { state: nextState },
+      });
+      const proposal = await transaction.chatExperienceProposal.findFirst({
+        where,
+      });
+
+      if (proposal && updated.count && action === "confirm") {
+        const experience = await writeProgramParticipation(transaction, {
+          studentId: student.id,
+          organizationId: student.organizationId,
+          programSlug,
+          input: {
+            status: proposal.status,
+            ...(proposal.term !== null ? { term: proposal.term } : {}),
+            ...(proposal.reflection !== null
+              ? { reflection: proposal.reflection }
+              : {}),
+            ...(proposal.liked !== null ? { liked: proposal.liked } : {}),
+          },
+        });
+        if (!experience) {
+          throw new Error("Program was not found.");
+        }
+      }
+      return proposal;
+    });
+
+    if (!proposal) {
+      return Response.json(
+        { error: "Profile update not found." },
+        { status: 404 },
+      );
+    }
+    return Response.json({ profileUpdate: serializeProfileUpdate(proposal) });
+  } catch {
+    return Response.json(
+      { error: "Could not update this experience. Please try again." },
       { status: 503 },
     );
   }
@@ -310,6 +506,40 @@ function validateRecommendations(
   return validated;
 }
 
+function validateProfileUpdates(
+  updates: ProfileUpdateReference[],
+  catalog: ProgramRecord[],
+): ChatProfileUpdate[] {
+  const programsBySlug = new Map(
+    catalog.map((program) => [program.slug.toLowerCase(), program]),
+  );
+  const seenSlugs = new Set<string>();
+  const validated: ChatProfileUpdate[] = [];
+
+  for (const update of updates) {
+    const slug = update.programSlug.trim().toLowerCase();
+    const program = programsBySlug.get(slug);
+    const parsed = parseProgramParticipationInput(update);
+
+    if (!program || seenSlugs.has(slug) || "error" in parsed) {
+      continue;
+    }
+
+    seenSlugs.add(slug);
+    validated.push({
+      kind: "PROGRAM_PARTICIPATION",
+      programSlug: program.slug,
+      programTitle: program.title,
+      status: parsed.data.status,
+      term: parsed.data.term ?? null,
+      reflection: parsed.data.reflection ?? null,
+      liked: parsed.data.liked ?? null,
+    });
+  }
+
+  return validated;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -325,13 +555,15 @@ function parseAdvisorResult(value: string | null): AdvisorResult | null {
     if (
       !isRecord(parsed) ||
       typeof parsed.reply !== "string" ||
-      !Array.isArray(parsed.recommendations)
+      !Array.isArray(parsed.recommendations) ||
+      !Array.isArray(parsed.profileUpdates)
     ) {
       return null;
     }
 
     const reply = parsed.reply.trim();
     const recommendations: RecommendationReference[] = [];
+    const profileUpdates: ProfileUpdateReference[] = [];
 
     if (!reply) {
       return null;
@@ -352,7 +584,32 @@ function parseAdvisorResult(value: string | null): AdvisorResult | null {
       });
     }
 
-    return { reply, recommendations };
+    for (const update of parsed.profileUpdates) {
+      if (
+        !isRecord(update) ||
+        update.kind !== "PROGRAM_PARTICIPATION" ||
+        typeof update.programSlug !== "string"
+      ) {
+        return null;
+      }
+
+      const parsedParticipation = parseProgramParticipationInput(update);
+
+      if ("error" in parsedParticipation) {
+        return null;
+      }
+
+      profileUpdates.push({
+        kind: "PROGRAM_PARTICIPATION",
+        programSlug: update.programSlug.trim(),
+        status: parsedParticipation.data.status,
+        term: parsedParticipation.data.term ?? null,
+        reflection: parsedParticipation.data.reflection ?? null,
+        liked: parsedParticipation.data.liked ?? null,
+      });
+    }
+
+    return { reply, recommendations, profileUpdates };
   } catch {
     return null;
   }
@@ -374,6 +631,7 @@ async function persistAssistantResult({
   chatThreadId,
   reply,
   recommendations,
+  profileUpdates,
   replaceActiveRecommendations,
 }: {
   student: ChatStudent | null;
@@ -381,21 +639,37 @@ async function persistAssistantResult({
   chatThreadId: string | null;
   reply: string;
   recommendations: ChatRecommendation[];
+  profileUpdates: ChatProfileUpdate[];
   replaceActiveRecommendations: boolean;
 }) {
   if (!chatThreadId && (!student || !replaceActiveRecommendations)) {
-    return;
+    return null;
   }
 
-  await db.$transaction(async (transaction) => {
-    if (chatThreadId) {
-      await transaction.chatMessage.create({
-        data: { chatThreadId, role: "ASSISTANT", content: reply },
-      });
-    }
+  return db.$transaction(async (transaction) => {
+    const message = chatThreadId
+      ? await transaction.chatMessage.create({
+          data: {
+            chatThreadId,
+            role: "ASSISTANT",
+            content: reply,
+            experienceProposals: {
+              create: profileUpdates.map((update) => ({
+                programSlug: update.programSlug,
+                programTitle: update.programTitle,
+                status: update.status,
+                term: update.term,
+                reflection: update.reflection,
+                liked: update.liked,
+              })),
+            },
+          },
+          select: { id: true, experienceProposals: true },
+        })
+      : null;
 
     if (!student || !replaceActiveRecommendations) {
-      return;
+      return message;
     }
 
     await transaction.studentProgramRecommendation.updateMany({
@@ -408,7 +682,7 @@ async function persistAssistantResult({
     });
 
     if (recommendations.length === 0) {
-      return;
+      return message;
     }
 
     const databasePrograms = await transaction.program.findMany({
@@ -479,6 +753,7 @@ async function persistAssistantResult({
         });
       }
     }
+    return message;
   });
 }
 
@@ -486,6 +761,44 @@ function localAdvisorResponse(
   message: string,
   profile: StudentProfile = generalStudentProfile,
   catalog: ProgramRecord[] = programs,
+  experiences: StudentProgramExperience[] = [],
+): AdvisorResult {
+  const { request, updates: detectedProfileUpdates } = splitAdvisorRequest(
+    message,
+    catalog,
+  );
+  if (detectedProfileUpdates.length > 0) {
+    const answer = request
+      ? localProgramAnswer(
+          request,
+          profile,
+          catalog,
+          experiences,
+          detectedProfileUpdates,
+        )
+      : { reply: "", recommendations: [] };
+    const summary = detectedProfileUpdates
+      .map(
+        (update) =>
+          `**${update.programTitle}** as **${programParticipationStatusLabels[update.status]}**`,
+      )
+      .join(" and ");
+    const confirmation = `I understood that you marked ${summary}. Please confirm below before I add this to your profile.`;
+    return {
+      reply: [answer.reply, confirmation].filter(Boolean).join("\n\n"),
+      recommendations: answer.recommendations,
+      profileUpdates: detectedProfileUpdates,
+    };
+  }
+  return localProgramAnswer(message, profile, catalog, experiences);
+}
+
+function localProgramAnswer(
+  message: string,
+  profile: StudentProfile,
+  catalog: ProgramRecord[],
+  experiences: StudentProgramExperience[],
+  reportedExperiences: ChatProfileUpdate[] = [],
 ): AdvisorResult {
   const lowered = message.toLowerCase();
   const recommendationLimit = recommendationLimitForMessage(
@@ -493,25 +806,65 @@ function localAdvisorResponse(
     catalog.map((program) => program.title),
   );
   const shouldRecommend = recommendationLimit !== 0;
-  const ranked = rankedPrograms(profile, catalog);
-  const topMatch = ranked[0];
+  const reportedSlugs = new Set(
+    reportedExperiences.map(({ programSlug }) => programSlug),
+  );
+  const referencePrograms = catalog.filter(({ slug }) => reportedSlugs.has(slug));
+  const ranked = rankedPrograms(profile, catalog, experiences)
+    .filter(({ program }) => !shouldRecommend || !reportedSlugs.has(program.slug));
 
-  if (!topMatch) {
+  if (
+    shouldRecommend &&
+    referencePrograms.length &&
+    /\b(?:similar|related)\b/i.test(message)
+  ) {
+    const matches = ranked
+      .filter(({ eligible }) => !profile.classYear || !profile.college || eligible)
+      .filter(({ program }) => programMatchesRequestedRegion(message, program))
+      .map(({ program }) => ({
+        program,
+        similarity: experienceSimilarity(program, referencePrograms),
+      }))
+      .filter(({ similarity }) => similarity.boost > 0)
+      .sort((a, b) => b.similarity.boost - a.similarity.boost)
+      .slice(0, recommendationLimit ?? undefined)
+      .map(({ program, similarity }) => ({
+        title: program.title,
+        slug: program.slug,
+        reason: `Shares opportunity types or keywords with ${similarity.programTitles.join(" and ")}.`,
+      }));
+    if (!matches.length) {
+      return {
+        reply: "I couldn't verify any similar options that fit your request in the current catalog.",
+        recommendations: [],
+      };
+    }
     return {
-      reply:
-        "I couldn't find any programs in the current catalog. Please check Lehigh360 for the latest program information.",
-      recommendations: [],
+      reply: `I found these similar programs in the current catalog:\n\n${matches
+        .map(({ title, reason }) => `- **${title}** — ${reason}`)
+        .join("\n")}`,
+      recommendations: matches.map(({ slug, reason }) => ({ slug, reason })),
     };
   }
-
+  const topMatch = ranked[0];
   const mentionedProgram =
     catalog.find((program) => lowered.includes(program.title.toLowerCase())) ??
     catalog.find((program) =>
       lowered.includes(program.slug.replaceAll("-", " ")),
     ) ??
+    findProgramMention(message, catalog) ??
     (lowered.includes("marcon")
       ? catalog.find((program) => program.slug === "marcon-fellows")
       : undefined);
+
+  if (!topMatch && !mentionedProgram) {
+    return {
+      reply:
+        "I couldn't find any new programs to recommend in the current catalog. Please check Lehigh360 for the latest program information.",
+      recommendations: [],
+    };
+  }
+
   const hasProfile = hasPersonalProfile(profile);
 
   const hasLocationConstraint = hasGeographicConstraint(message);
@@ -521,12 +874,10 @@ function localAdvisorResponse(
     !mentionedProgram &&
     (hasLocationConstraint || (recommendationLimit !== null && recommendationLimit > 1))
   ) {
-    const matchingPrograms = rankedPrograms(
-      profile,
-      catalog.filter((program) =>
+    const matchingPrograms = ranked
+      .filter(({ program }) =>
         programMatchesRequestedRegion(message, program),
-      ),
-    )
+      )
       .filter(({ eligible }) => !profile.classYear || !profile.college || eligible)
       .slice(0, recommendationLimit ?? undefined);
 
@@ -550,12 +901,17 @@ function localAdvisorResponse(
     };
   }
 
-  let match = topMatch;
+  let match = topMatch ?? scoreProgram(mentionedProgram!, profile);
+  const mentionedExperience = mentionedProgram
+    ? experiences.find(
+        (experience) => experience.programSlug === mentionedProgram.slug,
+      )
+    : undefined;
 
   if (mentionedProgram) {
     match =
       ranked.find((item) => item.program.id === mentionedProgram.id) ??
-      topMatch;
+      scoreProgram(mentionedProgram, profile);
   } else if (shouldRecommend && hasProfile) {
     match = ranked.find((item) => item.eligible) ?? topMatch;
   }
@@ -581,11 +937,18 @@ function localAdvisorResponse(
     ? `This program has a **${match.score}% profile match** for ${profile.name}.`
     : `This program matches some of your interests, but you are **not currently eligible**. ${match.eligibilityReason}`;
   const shouldReturnRecommendation = Boolean(
-    shouldRecommend && (!hasProfile || mentionedProgram || match.eligible),
+    shouldRecommend &&
+      (!hasProfile || mentionedProgram || match.eligible) &&
+      !(
+        mentionedExperience &&
+        excludesProgramFromRecommendations(mentionedExperience.status)
+      ),
   );
   let responseSummary = "Here are the current program details.";
 
-  if (shouldRecommend && hasProfile) {
+  if (mentionedExperience) {
+    responseSummary = `You marked this program as **${programParticipationStatusLabels[mentionedExperience.status]}**${mentionedExperience.term ? ` for ${mentionedExperience.term}` : ""}.`;
+  } else if (shouldRecommend && hasProfile) {
     responseSummary = profileMatchSummary;
   } else if (shouldRecommend) {
     responseSummary =
@@ -622,6 +985,7 @@ async function askOpenAI(
   message: string,
   catalog: ChatProgramContext[],
   profile: StudentProfile,
+  experiences: StudentProgramExperience[],
 ): Promise<AdvisorResult | null> {
   if (!process.env.OPENAI_API_KEY) {
     return null;
@@ -649,6 +1013,9 @@ async function askOpenAI(
             role: "user",
             content: `Current student profile, if known:
 ${profileContext}
+
+Student program participation history:
+${experiences.length > 0 ? JSON.stringify(experiences, null, 2) : "No program participation history is saved."}
 
 Current Lehigh360 program catalog:
 ${JSON.stringify(catalog, null, 2)}
@@ -696,6 +1063,7 @@ export async function POST(request: Request) {
   }
 
   const profile = studentToProfile(student);
+  const experiences = studentToExperiences(student);
   let chatThreadId = body.threadId ?? null;
   let confirmedChatThreadId: string | null = null;
 
@@ -734,46 +1102,80 @@ export async function POST(request: Request) {
 
   const { programs: programRecords } = await getProgramRecords("chat API");
   const programCatalog = programRecords.map(localProgramToContext);
+  const { request: advisorRequest } = splitAdvisorRequest(message, programRecords);
   const recommendationLimit = recommendationLimitForMessage(
-    message,
+    advisorRequest,
     programRecords.map((program) => program.title),
   );
   const isRecommendationRequest = recommendationLimit !== 0;
-  const aiResult = await askOpenAI(message, programCatalog, profile);
+  const aiResult = await askOpenAI(
+    message,
+    programCatalog,
+    profile,
+    experiences,
+  );
   const validatedAiRecommendations = aiResult
     ? validateRecommendations(aiResult.recommendations, programRecords)
     : [];
-  const filteredAiRecommendations = validatedAiRecommendations
-    .filter(({ program }) => programMatchesRequestedRegion(message, program))
+  const historyFilteredAiRecommendations = validatedAiRecommendations.filter(
+    ({ program }) =>
+      !experiences.some(
+        (experience) =>
+          experience.programSlug === program.slug &&
+          excludesProgramFromRecommendations(experience.status),
+      ),
+  );
+  const filteredAiRecommendations = historyFilteredAiRecommendations
+    .filter(({ program }) => programMatchesRequestedRegion(advisorRequest, program))
     .slice(0, recommendationLimit ?? undefined);
+  const recommendationsRemovedForHistory = Boolean(
+    isRecommendationRequest &&
+      validatedAiRecommendations.length !==
+        historyFilteredAiRecommendations.length,
+  );
   const shouldUseLocalFallback = Boolean(
     aiResult &&
-      isRecommendationRequest &&
-      hasGeographicConstraint(message) &&
-      aiResult.recommendations.length > 0 &&
-      filteredAiRecommendations.length === 0,
+      (recommendationsRemovedForHistory ||
+        (isRecommendationRequest &&
+          hasGeographicConstraint(advisorRequest) &&
+          aiResult.recommendations.length > 0 &&
+          filteredAiRecommendations.length === 0)),
   );
   const advisorResult =
     aiResult && !shouldUseLocalFallback
       ? aiResult
-      : localAdvisorResponse(message, profile, programRecords);
+      : localAdvisorResponse(message, profile, programRecords, experiences);
   const recommendations = !isRecommendationRequest
     ? []
     : advisorResult === aiResult
       ? filteredAiRecommendations
-      : validateRecommendations(advisorResult.recommendations, programRecords).slice(
-          0,
-          recommendationLimit ?? undefined,
-        );
+      : validateRecommendations(advisorResult.recommendations, programRecords)
+          .filter(
+            ({ program }) =>
+              !experiences.some(
+                (experience) =>
+                  experience.programSlug === program.slug &&
+                  excludesProgramFromRecommendations(experience.status),
+              ),
+          )
+          .slice(0, recommendationLimit ?? undefined);
+  const profileUpdates = validateProfileUpdates(
+    advisorResult.profileUpdates ?? [],
+    programRecords,
+  );
 
+  let savedMessage: Awaited<ReturnType<typeof persistAssistantResult>> = null;
   try {
-    await persistAssistantResult({
+    savedMessage = await persistAssistantResult({
       student,
       profile,
       chatThreadId: confirmedChatThreadId,
       reply: advisorResult.reply,
       recommendations,
-      replaceActiveRecommendations: isRecommendationRequest,
+      profileUpdates,
+      replaceActiveRecommendations:
+        isRecommendationRequest &&
+        (profileUpdates.length === 0 || recommendations.length > 0),
     });
   } catch (error) {
     console.warn(
@@ -785,6 +1187,9 @@ export async function POST(request: Request) {
   return Response.json({
     response: advisorResult.reply,
     threadId: chatThreadId,
+    messageId: savedMessage?.id,
     recommendations,
+    profileUpdates:
+      savedMessage?.experienceProposals.map(serializeProfileUpdate) ?? [],
   });
 }

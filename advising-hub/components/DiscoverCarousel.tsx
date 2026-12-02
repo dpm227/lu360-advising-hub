@@ -6,6 +6,10 @@ import { ProgramActions } from "@/components/ProgramActions";
 import Link from "next/link";
 import type { ChatRecommendedPrograms } from "@/lib/chat-recommendations";
 import { MOBILE_QUERY } from "@/lib/use-mobile-viewport";
+import {
+  type StudentProgramExperiences,
+  programParticipationStatusLabels,
+} from "@/lib/program-participation";
 
 export type FeaturedProgramMatch = {
   program: ProgramRecord;
@@ -16,6 +20,7 @@ type DiscoverCarouselProps = {
   programs: FeaturedProgramMatch[];
   savedSlugs: string[];
   chatRecommended: ChatRecommendedPrograms;
+  experiences: StudentProgramExperiences;
 };
 
 function formatDate(date?: string) {
@@ -35,20 +40,28 @@ export function DiscoverCarousel({
   programs,
   savedSlugs,
   chatRecommended,
+  experiences,
 }: DiscoverCarouselProps) {
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedSlug, setSelectedSlug] = useState(programs[0]?.program.slug);
   const [savedBySlug, setSavedBySlug] = useState<Record<string, boolean>>({});
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const selectedIndex = Math.max(
+    0,
+    programs.findIndex(({ program }) => program.slug === selectedSlug),
+  );
   const selectedMatch = programs[selectedIndex];
   const selectedProgram = selectedMatch?.program;
   const selectedChatRecommendation = selectedProgram
     ? chatRecommended[selectedProgram.slug]
     : undefined;
+  const selectedExperience = selectedProgram
+    ? experiences[selectedProgram.slug]
+    : undefined;
 
   function selectProgram(index: number) {
     const nextIndex = (index + programs.length) % programs.length;
-    setSelectedIndex(nextIndex);
+    setSelectedSlug(programs[nextIndex].program.slug);
     // Mobile controls live in the detail tile; never scroll the page to a hidden thumbnail.
     if (window.matchMedia(MOBILE_QUERY).matches) return;
     itemRefs.current[nextIndex]?.scrollIntoView({
@@ -103,7 +116,11 @@ export function DiscoverCarousel({
               onClick={() => selectProgram(index)}
             >
               <span>{program.title}</span>
-              {chatRecommended[program.slug] ? (
+              {experiences[program.slug] ? (
+                <strong className="hero-program-match-label participation-badge">
+                  {programParticipationStatusLabels[experiences[program.slug].status]}
+                </strong>
+              ) : chatRecommended[program.slug] ? (
                 <strong className="hero-program-match-label chat-recommendation-badge">
                   Recommended by Chatbot
                 </strong>
@@ -157,7 +174,11 @@ export function DiscoverCarousel({
           }}
         >
           <div className="mobile-carousel-controls">
-            {selectedChatRecommendation ? (
+            {selectedExperience ? (
+              <strong className="hero-program-match-label participation-badge">
+                {programParticipationStatusLabels[selectedExperience.status]}
+              </strong>
+            ) : selectedChatRecommendation ? (
               <strong className="hero-program-match-label chat-recommendation-badge">
                 Recommended by Chatbot
               </strong>
@@ -204,6 +225,7 @@ export function DiscoverCarousel({
               <ProgramActions
                 key={selectedProgram.slug}
                 applicationUrl={selectedProgram.applicationUrl}
+                initialExperience={selectedExperience}
                 saved={
                   savedBySlug[selectedProgram.slug] ??
                   savedSlugs.includes(selectedProgram.slug)
