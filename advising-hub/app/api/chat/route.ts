@@ -424,7 +424,10 @@ function validateProfileUpdates(
       kind: "PROGRAM_PARTICIPATION",
       programSlug: program.slug,
       programTitle: program.title,
-      ...parsed.data,
+      status: parsed.data.status,
+      term: parsed.data.term ?? null,
+      reflection: parsed.data.reflection ?? null,
+      liked: parsed.data.liked ?? null,
     });
   }
 
@@ -493,7 +496,10 @@ function parseAdvisorResult(value: string | null): AdvisorResult | null {
       profileUpdates.push({
         kind: "PROGRAM_PARTICIPATION",
         programSlug: update.programSlug.trim(),
-        ...parsedParticipation.data,
+        status: parsedParticipation.data.status,
+        term: parsedParticipation.data.term ?? null,
+        reflection: parsedParticipation.data.reflection ?? null,
+        liked: parsedParticipation.data.liked ?? null,
       });
     }
 

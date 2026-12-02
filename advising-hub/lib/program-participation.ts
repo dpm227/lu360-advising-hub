@@ -9,14 +9,17 @@ export const programParticipationStatuses = [
 export type ProgramParticipationStatus =
   (typeof programParticipationStatuses)[number];
 
-export type ProgramParticipationInput = {
-  status: ProgramParticipationStatus;
+type ParticipationDetails = {
   term: string | null;
   reflection: string | null;
   liked: boolean | null;
 };
 
-export type StudentProgramExperience = ProgramParticipationInput & {
+export type ProgramParticipationInput = { status: ProgramParticipationStatus } &
+  Partial<ParticipationDetails>;
+
+export type StudentProgramExperience = ParticipationDetails & {
+  status: ProgramParticipationStatus;
   programSlug: string;
   programTitle: string;
 };
@@ -113,9 +116,11 @@ export function parseProgramParticipationInput(
   return {
     data: {
       status: input.status,
-      term: term.value ?? null,
-      reflection: reflection.value ?? null,
-      liked: typeof input.liked === "boolean" ? input.liked : null,
+      ...(input.term !== undefined ? { term: term.value ?? null } : {}),
+      ...(input.reflection !== undefined
+        ? { reflection: reflection.value ?? null }
+        : {}),
+      ...(input.liked !== undefined ? { liked: input.liked } : {}),
     },
   };
 }

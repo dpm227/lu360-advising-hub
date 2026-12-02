@@ -37,6 +37,27 @@ test("normalizes valid experience details", () => {
   );
 });
 
+test("distinguishes omitted details from explicit clears and a negative rating", () => {
+  assert.deepEqual(parseProgramParticipationInput({ status: "APPLIED" }), {
+    data: { status: "APPLIED" },
+  });
+  assert.deepEqual(
+    parseProgramParticipationInput({
+      status: "COMPLETED",
+      term: "",
+      reflection: null,
+      liked: false,
+    }),
+    {
+      data: { status: "COMPLETED", term: null, reflection: null, liked: false },
+    },
+  );
+  assert.deepEqual(
+    parseProgramParticipationInput({ status: "COMPLETED", liked: null }),
+    { data: { status: "COMPLETED", liked: null } },
+  );
+});
+
 test("rejects invalid experience details", () => {
   assert.match(
     parseProgramParticipationInput({ status: "WAITLISTED" }).error,

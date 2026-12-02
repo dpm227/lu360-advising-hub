@@ -93,9 +93,6 @@ export function ProgramActions({
             action: "participate",
             participation: {
               status: participationStatus,
-              term: experience?.term ?? null,
-              reflection: experience?.reflection ?? null,
-              liked: experience?.liked ?? null,
             },
           }),
         },

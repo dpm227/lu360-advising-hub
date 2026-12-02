@@ -251,9 +251,9 @@ export function AdvisorChat({
             action: "upsert",
             programSlug: update.programSlug,
             status: update.status,
-            term: update.term,
-            reflection: update.reflection,
-            liked: update.liked,
+            term: update.term ?? undefined,
+            reflection: update.reflection ?? undefined,
+            liked: update.liked ?? undefined,
           },
         }),
       });
