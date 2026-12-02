@@ -16,6 +16,13 @@ export type ChatProfileUpdateCard = ChatProfileUpdate & {
   state: "pending" | "saved" | "dismissed";
 };
 
+export function splitChatClauses(message: string) {
+  return message
+    .split(/(?<=[.!?;])\s+|\n+|,?\s+and\s+(?=(?:can|could|would|will)\s+you\b)/i)
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+}
+
 const STATUS_PATTERNS: Array<{
   status: ProgramParticipationStatus;
   pattern: RegExp;

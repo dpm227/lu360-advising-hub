@@ -7,6 +7,7 @@ import {
   type StudentProfile,
 } from "@/lib/recommendations";
 import { authOptions } from "@/lib/auth";
+import { experienceSimilarity } from "@/lib/recommendation-history";
 import { getProgramRecords } from "@/lib/program-records";
 import {
   hasGeographicConstraint,
@@ -30,6 +31,7 @@ import {
   type ChatProfileUpdate,
   type ChatProfileUpdateCard,
   detectProgramParticipationUpdates,
+  splitChatClauses,
 } from "@/lib/chat-profile-updates";
 
 type ChatRequest = {
@@ -761,31 +763,102 @@ function localAdvisorResponse(
   catalog: ProgramRecord[] = programs,
   experiences: StudentProgramExperience[] = [],
 ): AdvisorResult {
+  const { request, updates: detectedProfileUpdates } = splitAdvisorRequest(
+    message,
+    catalog,
+  );
+  if (detectedProfileUpdates.length > 0) {
+    const answer = request
+      ? localProgramAnswer(
+          request,
+          profile,
+          catalog,
+          experiences,
+          detectedProfileUpdates,
+        )
+      : { reply: "", recommendations: [] };
+    const summary = detectedProfileUpdates
+      .map(
+        (update) =>
+          `**${update.programTitle}** as **${programParticipationStatusLabels[update.status]}**`,
+      )
+      .join(" and ");
+    const confirmation = `I understood that you marked ${summary}. Please confirm below before I add this to your profile.`;
+    return {
+      reply: [answer.reply, confirmation].filter(Boolean).join("\n\n"),
+      recommendations: answer.recommendations,
+      profileUpdates: detectedProfileUpdates,
+    };
+  }
+  return localProgramAnswer(message, profile, catalog, experiences);
+}
+
+function splitAdvisorRequest(message: string, catalog: ProgramRecord[]) {
+  const requestClauses: string[] = [];
+  const updates: ChatProfileUpdate[] = [];
+  for (const clause of splitChatClauses(message)) {
+    const detected = detectProgramParticipationUpdates(clause, catalog);
+    updates.push(...detected);
+    if (!detected.length) {
+      requestClauses.push(clause);
+    }
+  }
+  return { request: updates.length ? requestClauses.join(" ") : message, updates };
+}
+
+function localProgramAnswer(
+  message: string,
+  profile: StudentProfile,
+  catalog: ProgramRecord[],
+  experiences: StudentProgramExperience[],
+  reportedExperiences: ChatProfileUpdate[] = [],
+): AdvisorResult {
   const lowered = message.toLowerCase();
   const recommendationLimit = recommendationLimitForMessage(
     message,
     catalog.map((program) => program.title),
   );
   const shouldRecommend = recommendationLimit !== 0;
-  const detectedProfileUpdates = detectProgramParticipationUpdates(
-    message,
-    catalog,
+  const reportedSlugs = new Set(
+    reportedExperiences.map(({ programSlug }) => programSlug),
   );
+  const referencePrograms = catalog.filter(({ slug }) => reportedSlugs.has(slug));
+  const ranked = rankedPrograms(profile, catalog, experiences)
+    .filter(({ program }) => !shouldRecommend || !reportedSlugs.has(program.slug));
 
-  if (detectedProfileUpdates.length > 0) {
+  if (
+    shouldRecommend &&
+    referencePrograms.length &&
+    /\b(?:similar|related)\b/i.test(message)
+  ) {
+    const matches = ranked
+      .filter(({ eligible }) => !profile.classYear || !profile.college || eligible)
+      .filter(({ program }) => programMatchesRequestedRegion(message, program))
+      .map(({ program }) => ({
+        program,
+        similarity: experienceSimilarity(program, referencePrograms),
+      }))
+      .filter(({ similarity }) => similarity.boost > 0)
+      .sort((a, b) => b.similarity.boost - a.similarity.boost)
+      .slice(0, recommendationLimit ?? undefined)
+      .map(({ program, similarity }) => ({
+        title: program.title,
+        slug: program.slug,
+        reason: `Shares opportunity types or keywords with ${similarity.programTitles.join(" and ")}.`,
+      }));
+    if (!matches.length) {
+      return {
+        reply: "I couldn't verify any similar options that fit your request in the current catalog.",
+        recommendations: [],
+      };
+    }
     return {
-      reply: `I understood that you marked ${detectedProfileUpdates
-        .map(
-          (update) =>
-            `**${update.programTitle}** as **${programParticipationStatusLabels[update.status]}**`,
-        )
-        .join(" and ")}. Please confirm below before I add this to your profile.`,
-      recommendations: [],
-      profileUpdates: detectedProfileUpdates,
+      reply: `I found these similar programs in the current catalog:\n\n${matches
+        .map(({ title, reason }) => `- **${title}** — ${reason}`)
+        .join("\n")}`,
+      recommendations: matches.map(({ slug, reason }) => ({ slug, reason })),
     };
   }
-
-  const ranked = rankedPrograms(profile, catalog, experiences);
   const topMatch = ranked[0];
   const mentionedProgram =
     catalog.find((program) => lowered.includes(program.title.toLowerCase())) ??
@@ -1041,8 +1114,9 @@ export async function POST(request: Request) {
 
   const { programs: programRecords } = await getProgramRecords("chat API");
   const programCatalog = programRecords.map(localProgramToContext);
+  const { request: advisorRequest } = splitAdvisorRequest(message, programRecords);
   const recommendationLimit = recommendationLimitForMessage(
-    message,
+    advisorRequest,
     programRecords.map((program) => program.title),
   );
   const isRecommendationRequest = recommendationLimit !== 0;
@@ -1064,7 +1138,7 @@ export async function POST(request: Request) {
       ),
   );
   const filteredAiRecommendations = historyFilteredAiRecommendations
-    .filter(({ program }) => programMatchesRequestedRegion(message, program))
+    .filter(({ program }) => programMatchesRequestedRegion(advisorRequest, program))
     .slice(0, recommendationLimit ?? undefined);
   const recommendationsRemovedForHistory = Boolean(
     isRecommendationRequest &&
@@ -1075,7 +1149,7 @@ export async function POST(request: Request) {
     aiResult &&
       (recommendationsRemovedForHistory ||
         (isRecommendationRequest &&
-          hasGeographicConstraint(message) &&
+          hasGeographicConstraint(advisorRequest) &&
           aiResult.recommendations.length > 0 &&
           filteredAiRecommendations.length === 0)),
   );
@@ -1111,7 +1185,9 @@ export async function POST(request: Request) {
       reply: advisorResult.reply,
       recommendations,
       profileUpdates,
-      replaceActiveRecommendations: isRecommendationRequest,
+      replaceActiveRecommendations:
+        isRecommendationRequest &&
+        (profileUpdates.length === 0 || recommendations.length > 0),
     });
   } catch (error) {
     console.warn(
