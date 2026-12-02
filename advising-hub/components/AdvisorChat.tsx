@@ -13,10 +13,10 @@ import { MarkdownMessage } from "@/components/MarkdownMessage";
 import { ProgramCard } from "@/components/ProgramCard";
 import { programs, type ProgramRecord } from "@/lib/program-data";
 import { MOBILE_QUERY, useMobileViewport } from "@/lib/use-mobile-viewport";
-import type { ChatProfileUpdate } from "@/lib/chat-profile-updates";
+import type { ChatProfileUpdateCard } from "@/lib/chat-profile-updates";
 import { programParticipationStatusLabels } from "@/lib/program-participation";
 
-type ChatProfileUpdateState = ChatProfileUpdate & {
+type ChatProfileUpdateState = Omit<ChatProfileUpdateCard, "state"> & {
   state: "pending" | "saving" | "saved" | "dismissed" | "error";
   error?: string;
 };
@@ -167,8 +167,9 @@ export function AdvisorChat({
         const payload = (await response.json()) as {
           response?: string;
           threadId?: string;
+          messageId?: string;
           recommendations?: Array<{ program: ProgramRecord; reason: string }>;
-          profileUpdates?: ChatProfileUpdate[];
+          profileUpdates?: ChatProfileUpdateCard[];
         };
 
         if (!response.ok) {
@@ -183,14 +184,11 @@ export function AdvisorChat({
         setMessages((current) => [
           ...current,
           {
-            id: crypto.randomUUID(),
+            id: payload.messageId ?? crypto.randomUUID(),
             role: "assistant",
             content: payload.response ?? fallbackReply(trimmed),
             programs: recommendedPrograms,
-            profileUpdates: payload.profileUpdates?.map((update) => ({
-              ...update,
-              state: "pending",
-            })),
+            profileUpdates: payload.profileUpdates,
           },
         ]);
       } catch {
@@ -236,46 +234,49 @@ export function AdvisorChat({
     );
   }
 
-  async function confirmProfileUpdate(
+  async function resolveProfileUpdate(
     messageId: string,
     update: ChatProfileUpdateState,
+    action: "confirm" | "dismiss",
   ) {
     updateProfileUpdateState(messageId, update.programSlug, "saving");
 
     try {
-      const response = await fetch("/api/profile", {
+      const response = await fetch("/api/chat", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          experience: {
-            action: "upsert",
-            programSlug: update.programSlug,
-            status: update.status,
-            term: update.term ?? undefined,
-            reflection: update.reflection ?? undefined,
-            liked: update.liked ?? undefined,
-          },
+          action,
+          messageId,
+          programSlug: update.programSlug,
         }),
       });
-      const payload = (await response.json()) as { error?: string };
+      const payload = (await response.json()) as {
+        error?: string;
+        profileUpdate?: ChatProfileUpdateCard;
+      };
 
-      if (!response.ok) {
+      if (!response.ok || !payload.profileUpdate) {
         updateProfileUpdateState(
           messageId,
           update.programSlug,
           "error",
-          payload.error ?? "Could not save this experience.",
+          payload.error ?? "Could not update this experience.",
         );
         return;
       }
 
-      updateProfileUpdateState(messageId, update.programSlug, "saved");
+      updateProfileUpdateState(
+        messageId,
+        update.programSlug,
+        payload.profileUpdate.state,
+      );
     } catch {
       updateProfileUpdateState(
         messageId,
         update.programSlug,
         "error",
-        "Could not save this experience. Please try again.",
+        "Could not update this experience. Please try again.",
       );
     }
   }
@@ -437,10 +438,10 @@ export function AdvisorChat({
                             <button
                               disabled={update.state === "saving"}
                               onClick={() =>
-                                updateProfileUpdateState(
+                                void resolveProfileUpdate(
                                   message.id,
-                                  update.programSlug,
-                                  "dismissed",
+                                  update,
+                                  "dismiss",
                                 )
                               }
                               type="button"
@@ -450,7 +451,11 @@ export function AdvisorChat({
                             <button
                               disabled={update.state === "saving"}
                               onClick={() =>
-                                void confirmProfileUpdate(message.id, update)
+                                void resolveProfileUpdate(
+                                  message.id,
+                                  update,
+                                  "confirm",
+                                )
                               }
                               type="button"
                             >

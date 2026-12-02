@@ -5,7 +5,7 @@ import type {
 } from "@/lib/program-participation";
 import { excludesProgramFromRecommendations } from "@/lib/program-participation";
 import { prisma } from "@/lib/prisma-client";
-import { RecommendationSource } from "@prisma/client";
+import { type Prisma, RecommendationSource } from "@prisma/client";
 
 const participationInclude = {
   program: { select: { slug: true, title: true } },
@@ -35,8 +35,9 @@ export function serializeProgramParticipation(participation: {
 export async function findOrCreateProgram(
   slug: string,
   organizationId: string,
+  client: Prisma.TransactionClient = prisma,
 ) {
-  const existing = await prisma.program.findUnique({
+  const existing = await client.program.findUnique({
     where: { organizationId_slug: { organizationId, slug } },
     select: { id: true },
   });
@@ -51,7 +52,7 @@ export async function findOrCreateProgram(
     return null;
   }
 
-  return prisma.program.upsert({
+  return client.program.upsert({
     where: { organizationId_slug: { organizationId, slug } },
     update: {},
     create: {
@@ -81,47 +82,55 @@ export async function findOrCreateProgram(
   });
 }
 
-export async function upsertProgramParticipation({
-  studentId,
-  organizationId,
-  programSlug,
-  input,
-}: {
+type ParticipationWrite = {
   studentId: string;
   organizationId: string;
   programSlug: string;
   input: ProgramParticipationInput;
-}) {
-  const program = await findOrCreateProgram(programSlug, organizationId);
+};
+
+export function upsertProgramParticipation(write: ParticipationWrite) {
+  return prisma.$transaction((transaction) =>
+    writeProgramParticipation(transaction, write),
+  );
+}
+
+export async function writeProgramParticipation(
+  transaction: Prisma.TransactionClient,
+  { studentId, organizationId, programSlug, input }: ParticipationWrite,
+) {
+  const program = await findOrCreateProgram(
+    programSlug,
+    organizationId,
+    transaction,
+  );
 
   if (!program) {
     return null;
   }
 
-  return prisma.$transaction(async (transaction) => {
-    const participation = await transaction.studentProgramParticipation.upsert({
-      where: {
-        studentId_programId: { studentId, programId: program.id },
-      },
-      update: input,
-      create: { studentId, programId: program.id, ...input },
-      include: participationInclude,
-    });
-
-    if (excludesProgramFromRecommendations(input.status)) {
-      await transaction.studentProgramRecommendation.updateMany({
-        where: {
-          studentId,
-          programId: program.id,
-          source: RecommendationSource.CHAT,
-          isActive: true,
-        },
-        data: { isActive: false },
-      });
-    }
-
-    return participation;
+  const participation = await transaction.studentProgramParticipation.upsert({
+    where: {
+      studentId_programId: { studentId, programId: program.id },
+    },
+    update: input,
+    create: { studentId, programId: program.id, ...input },
+    include: participationInclude,
   });
+
+  if (excludesProgramFromRecommendations(input.status)) {
+    await transaction.studentProgramRecommendation.updateMany({
+      where: {
+        studentId,
+        programId: program.id,
+        source: RecommendationSource.CHAT,
+        isActive: true,
+      },
+      data: { isActive: false },
+    });
+  }
+
+  return participation;
 }
 
 export async function deleteProgramParticipation({

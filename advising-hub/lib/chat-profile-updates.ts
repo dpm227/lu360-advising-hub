@@ -12,6 +12,10 @@ export type ChatProfileUpdate = StudentProgramExperience & {
   kind: "PROGRAM_PARTICIPATION";
 };
 
+export type ChatProfileUpdateCard = ChatProfileUpdate & {
+  state: "pending" | "saved" | "dismissed";
+};
+
 const STATUS_PATTERNS: Array<{
   status: ProgramParticipationStatus;
   pattern: RegExp;

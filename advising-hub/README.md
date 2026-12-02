@@ -64,7 +64,7 @@ The schema is intentionally lean. It models the program requirement fields neede
 Apply the schema from the release branch before deploying the app. Profile, Discover, and Chat query `StudentProgramParticipation` for signed-in students, so the table must exist before the new release serves traffic.
 
 1. From `advising-hub/`, confirm that `DATABASE_URL` targets the database used by the deployment (preview or production).
-2. Run `npm run db:push` with the release branch's schema. Stop the rollout if the command fails or reports potential data loss. The new table does not require a seed or backfill.
+2. Run `npm run db:push` with the release branch's schema to create `StudentProgramParticipation` and `ChatExperienceProposal`. Stop the rollout if the command fails or reports potential data loss. Neither table requires a seed or backfill. Confirmations from chats written before this release cannot be restored.
 3. After the schema update succeeds, deploy the app. Sign in and open Profile, Discover, and Chat to verify they load, then save a past experience and confirm it appears in Profile.
 
 ## Google OAuth

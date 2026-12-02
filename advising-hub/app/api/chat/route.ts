@@ -13,8 +13,13 @@ import {
   programMatchesRequestedRegion,
   recommendationLimitForMessage,
 } from "@/lib/chat-recommendation-policy";
-import { ChatRole, RecommendationSource } from "@prisma/client";
+import {
+  type ChatExperienceProposal,
+  ChatRole,
+  RecommendationSource,
+} from "@prisma/client";
 import { getServerSession } from "next-auth";
+import { writeProgramParticipation } from "@/lib/program-participation-service";
 import {
   type StudentProgramExperience,
   excludesProgramFromRecommendations,
@@ -23,6 +28,7 @@ import {
 } from "@/lib/program-participation";
 import {
   type ChatProfileUpdate,
+  type ChatProfileUpdateCard,
   detectProgramParticipationUpdates,
 } from "@/lib/chat-profile-updates";
 
@@ -312,6 +318,22 @@ async function getSessionStudent() {
   });
 }
 
+function serializeProfileUpdate(
+  proposal: ChatExperienceProposal,
+): ChatProfileUpdateCard {
+  const states = { PENDING: "pending", SAVED: "saved", DISMISSED: "dismissed" } as const;
+  return {
+    kind: "PROGRAM_PARTICIPATION",
+    programSlug: proposal.programSlug,
+    programTitle: proposal.programTitle,
+    status: proposal.status,
+    term: proposal.term,
+    reflection: proposal.reflection,
+    liked: proposal.liked,
+    state: states[proposal.state],
+  };
+}
+
 export async function GET(request: Request) {
   const threadId = new URL(request.url).searchParams.get("threadId")?.trim();
 
@@ -333,7 +355,12 @@ export async function GET(request: Request) {
         messages: {
           where: { role: { in: [ChatRole.USER, ChatRole.ASSISTANT] } },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-          select: { id: true, role: true, content: true },
+          select: {
+            id: true,
+            role: true,
+            content: true,
+            experienceProposals: { orderBy: { programTitle: "asc" } },
+          },
         },
       },
     });
@@ -348,11 +375,88 @@ export async function GET(request: Request) {
         id: message.id,
         role: message.role === ChatRole.USER ? "user" : "assistant",
         content: message.content,
+        profileUpdates: message.experienceProposals.map(serializeProfileUpdate),
       })),
     });
   } catch {
     return Response.json(
       { error: "Unable to load the conversation." },
+      { status: 503 },
+    );
+  }
+}
+
+export async function PATCH(request: Request) {
+  const body: unknown = await request.json().catch(() => null);
+  if (
+    !isRecord(body) ||
+    typeof body.messageId !== "string" ||
+    typeof body.programSlug !== "string" ||
+    (body.action !== "confirm" && body.action !== "dismiss")
+  ) {
+    return Response.json(
+      { error: "A pending profile update is required." },
+      { status: 400 },
+    );
+  }
+
+  const { messageId, programSlug, action } = body;
+  const nextState = action === "confirm" ? "SAVED" : "DISMISSED";
+
+  try {
+    const student = await getSessionStudent();
+    if (!student) {
+      return Response.json(
+        { error: "Sign in to update your profile." },
+        { status: 401 },
+      );
+    }
+
+    const proposal = await db.$transaction(async (transaction) => {
+      const where = {
+        chatMessageId: messageId,
+        programSlug,
+        chatMessage: { chatThread: { studentId: student.id } },
+      };
+      const updated = await transaction.chatExperienceProposal.updateMany({
+        where: { ...where, state: "PENDING" },
+        data: { state: nextState },
+      });
+      const proposal = await transaction.chatExperienceProposal.findFirst({
+        where,
+      });
+
+      if (proposal && updated.count && action === "confirm") {
+        const experience = await writeProgramParticipation(transaction, {
+          studentId: student.id,
+          organizationId: student.organizationId,
+          programSlug,
+          input: {
+            status: proposal.status,
+            ...(proposal.term !== null ? { term: proposal.term } : {}),
+            ...(proposal.reflection !== null
+              ? { reflection: proposal.reflection }
+              : {}),
+            ...(proposal.liked !== null ? { liked: proposal.liked } : {}),
+          },
+        });
+        if (!experience) {
+          throw new Error("Program was not found.");
+        }
+      }
+      return proposal;
+    });
+
+    if (!proposal) {
+      return Response.json(
+        { error: "Profile update not found." },
+        { status: 404 },
+      );
+    }
+    return Response.json({ profileUpdate: serializeProfileUpdate(proposal) });
+  } catch {
+    return Response.json(
+      { error: "Could not update this experience. Please try again." },
       { status: 503 },
     );
   }
@@ -525,6 +629,7 @@ async function persistAssistantResult({
   chatThreadId,
   reply,
   recommendations,
+  profileUpdates,
   replaceActiveRecommendations,
 }: {
   student: ChatStudent | null;
@@ -532,21 +637,37 @@ async function persistAssistantResult({
   chatThreadId: string | null;
   reply: string;
   recommendations: ChatRecommendation[];
+  profileUpdates: ChatProfileUpdate[];
   replaceActiveRecommendations: boolean;
 }) {
   if (!chatThreadId && (!student || !replaceActiveRecommendations)) {
-    return;
+    return null;
   }
 
-  await db.$transaction(async (transaction) => {
-    if (chatThreadId) {
-      await transaction.chatMessage.create({
-        data: { chatThreadId, role: "ASSISTANT", content: reply },
-      });
-    }
+  return db.$transaction(async (transaction) => {
+    const message = chatThreadId
+      ? await transaction.chatMessage.create({
+          data: {
+            chatThreadId,
+            role: "ASSISTANT",
+            content: reply,
+            experienceProposals: {
+              create: profileUpdates.map((update) => ({
+                programSlug: update.programSlug,
+                programTitle: update.programTitle,
+                status: update.status,
+                term: update.term,
+                reflection: update.reflection,
+                liked: update.liked,
+              })),
+            },
+          },
+          select: { id: true, experienceProposals: true },
+        })
+      : null;
 
     if (!student || !replaceActiveRecommendations) {
-      return;
+      return message;
     }
 
     await transaction.studentProgramRecommendation.updateMany({
@@ -559,7 +680,7 @@ async function persistAssistantResult({
     });
 
     if (recommendations.length === 0) {
-      return;
+      return message;
     }
 
     const databasePrograms = await transaction.program.findMany({
@@ -630,6 +751,7 @@ async function persistAssistantResult({
         });
       }
     }
+    return message;
   });
 }
 
@@ -980,13 +1102,15 @@ export async function POST(request: Request) {
     programRecords,
   );
 
+  let savedMessage: Awaited<ReturnType<typeof persistAssistantResult>> = null;
   try {
-    await persistAssistantResult({
+    savedMessage = await persistAssistantResult({
       student,
       profile,
       chatThreadId: confirmedChatThreadId,
       reply: advisorResult.reply,
       recommendations,
+      profileUpdates,
       replaceActiveRecommendations: isRecommendationRequest,
     });
   } catch (error) {
@@ -999,7 +1123,9 @@ export async function POST(request: Request) {
   return Response.json({
     response: advisorResult.reply,
     threadId: chatThreadId,
+    messageId: savedMessage?.id,
     recommendations,
-    profileUpdates,
+    profileUpdates:
+      savedMessage?.experienceProposals.map(serializeProfileUpdate) ?? [],
   });
 }

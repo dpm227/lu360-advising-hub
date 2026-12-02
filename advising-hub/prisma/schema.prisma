@@ -306,6 +306,27 @@ model ChatMessage {
   role         ChatRole
   content      String
   createdAt    DateTime   @default(now())
+  experienceProposals ChatExperienceProposal[]
+}
+
+enum ChatExperienceProposalState {
+  PENDING
+  SAVED
+  DISMISSED
+}
+
+model ChatExperienceProposal {
+  chatMessageId String
+  chatMessage   ChatMessage @relation(fields: [chatMessageId], references: [id], onDelete: Cascade)
+  programSlug   String
+  programTitle  String
+  status        ProgramParticipationStatus
+  term          String?
+  reflection    String?
+  liked         Boolean?
+  state         ChatExperienceProposalState @default(PENDING)
+
+  @@id([chatMessageId, programSlug])
 }
 
 model ChatThreadProgram {
