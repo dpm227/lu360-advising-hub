@@ -3,6 +3,7 @@
 import { signIn, useSession } from "next-auth/react";
 import Link from "next/link";
 import { useState } from "react";
+import { getAuthLandingUrl } from "@/lib/auth-redirect";
 
 type ProgramActionsProps = {
   programName: string;
@@ -34,7 +35,8 @@ export function ProgramActions({
 
   async function updateProgram(action: ProgramAction) {
     if (status !== "authenticated") {
-      signIn("google");
+      const nextPath = `${window.location.pathname}${window.location.search}`;
+      signIn("google", { callbackUrl: getAuthLandingUrl(nextPath) });
       return;
     }
 
