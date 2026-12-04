@@ -4,9 +4,9 @@ export function getAuthLandingUrl(nextPath: string) {
   return `/auth/landing?next=${encodeURIComponent(nextPath)}`;
 }
 
-export function getSafeNextPath(nextPath?: string) {
+export function getSafeNextDestination(nextPath: string | string[] | undefined) {
   if (
-    !nextPath ||
+    typeof nextPath !== "string" ||
     !nextPath.startsWith("/") ||
     nextPath.startsWith("//") ||
     nextPath.includes("\\")
@@ -16,7 +16,7 @@ export function getSafeNextPath(nextPath?: string) {
 
   try {
     const url = new URL(nextPath, INTERNAL_ORIGIN);
-    if (url.origin !== INTERNAL_ORIGIN) {
+    if (url.origin !== INTERNAL_ORIGIN || url.pathname.startsWith("//")) {
       return null;
     }
 
@@ -24,7 +24,10 @@ export function getSafeNextPath(nextPath?: string) {
       return null;
     }
 
-    return `${url.pathname}${url.search}${url.hash}`;
+    return {
+      pathname: url.pathname,
+      path: `${url.pathname}${url.search}${url.hash}`,
+    };
   } catch {
     return null;
   }

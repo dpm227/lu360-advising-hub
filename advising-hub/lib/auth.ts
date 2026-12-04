@@ -76,14 +76,11 @@ export const authOptions: NextAuthOptions = {
       });
 
       if (isAdvisorEmail(user.email) || seededAdvisor !== null) {
-        await prisma.$transaction([
-          prisma.user.update({
-            where: { id: user.id },
-            data: { role: "ADVISOR" },
-          }),
-          prisma.student.deleteMany({ where: { userId: user.id } }),
-        ]);
         await ensureAdvisorForUser(identity);
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { role: "ADVISOR" },
+        });
         return;
       }
 

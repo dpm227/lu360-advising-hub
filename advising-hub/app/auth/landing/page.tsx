@@ -1,17 +1,17 @@
 import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
-import { getSafeNextPath } from "@/lib/auth-redirect";
+import { getSafeNextDestination } from "@/lib/auth-redirect";
 
 type AuthLandingPageProps = {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string | string[] }>;
 };
 
 export default async function AuthLandingPage({
   searchParams,
 }: AuthLandingPageProps) {
   const { next: requestedNextPath } = await searchParams;
-  const nextPath = getSafeNextPath(requestedNextPath);
+  const destination = getSafeNextDestination(requestedNextPath);
   const session = await getServerSession(authOptions);
 
   if (!session?.user?.id) {
@@ -20,11 +20,13 @@ export default async function AuthLandingPage({
 
   if (session.user.role === "ADVISOR" || session.user.role === "ADMIN") {
     redirect(
-      nextPath === "/advisor" || nextPath?.startsWith("/advisor/")
-        ? nextPath
+      destination &&
+        (destination.pathname === "/advisor" ||
+          destination.pathname.startsWith("/advisor/"))
+        ? destination.path
         : "/advisor",
     );
   }
 
-  redirect(nextPath ?? "/profile");
+  redirect(destination?.path ?? "/profile");
 }

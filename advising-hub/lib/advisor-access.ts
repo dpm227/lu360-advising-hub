@@ -81,13 +81,10 @@ export async function assertAdvisorCanViewStudent(
   access: Awaited<ReturnType<typeof requireAdvisor>>,
   studentId: string,
 ) {
-  if (access.role === "ADMIN") {
-    return;
-  }
-
   const student = await prisma.student.findUnique({
     where: {
       id: studentId,
+      user: { role: "STUDENT" },
     },
     select: {
       organizationId: true,
@@ -96,7 +93,8 @@ export async function assertAdvisorCanViewStudent(
 
   if (
     !student ||
-    student.organizationId !== access.advisor.organizationId
+    (access.role === "ADVISOR" &&
+      student.organizationId !== access.advisor.organizationId)
   ) {
     throw new AdvisorForbiddenError();
   }

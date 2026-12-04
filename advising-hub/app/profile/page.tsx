@@ -33,7 +33,7 @@ export default async function ProfilePage() {
             Google sign-in creates your student profile and lets the hub save
             programs, hide programs, and keep chat history connected to you.
           </p>
-          <GoogleSignInButton callbackUrl="/profile" className="profile-link-button" />
+          <GoogleSignInButton className="profile-link-button" />
         </section>
       </AppShell>
     );
