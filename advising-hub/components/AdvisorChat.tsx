@@ -13,12 +13,20 @@ import { MarkdownMessage } from "@/components/MarkdownMessage";
 import { ProgramCard } from "@/components/ProgramCard";
 import { programs, type ProgramRecord } from "@/lib/program-data";
 import { MOBILE_QUERY, useMobileViewport } from "@/lib/use-mobile-viewport";
+import type { ChatProfileUpdateCard } from "@/lib/chat-profile-updates";
+import { programParticipationStatusLabels } from "@/lib/program-participation";
+
+type ChatProfileUpdateState = Omit<ChatProfileUpdateCard, "state"> & {
+  state: "pending" | "saving" | "saved" | "dismissed" | "error";
+  error?: string;
+};
 
 type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
   programs?: ProgramRecord[];
+  profileUpdates?: ChatProfileUpdateState[];
 };
 
 export type ChatPageContext = {
@@ -159,7 +167,9 @@ export function AdvisorChat({
         const payload = (await response.json()) as {
           response?: string;
           threadId?: string;
+          messageId?: string;
           recommendations?: Array<{ program: ProgramRecord; reason: string }>;
+          profileUpdates?: ChatProfileUpdateCard[];
         };
 
         if (!response.ok) {
@@ -174,10 +184,11 @@ export function AdvisorChat({
         setMessages((current) => [
           ...current,
           {
-            id: crypto.randomUUID(),
+            id: payload.messageId ?? crypto.randomUUID(),
             role: "assistant",
             content: payload.response ?? fallbackReply(trimmed),
             programs: recommendedPrograms,
+            profileUpdates: payload.profileUpdates,
           },
         ]);
       } catch {
@@ -199,6 +210,75 @@ export function AdvisorChat({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void sendMessage(input);
+  }
+
+  function updateProfileUpdateState(
+    messageId: string,
+    programSlug: string,
+    state: ChatProfileUpdateState["state"],
+    error?: string,
+  ) {
+    setMessages((current) =>
+      current.map((message) =>
+        message.id !== messageId
+          ? message
+          : {
+              ...message,
+              profileUpdates: message.profileUpdates?.map((update) =>
+                update.programSlug === programSlug
+                  ? { ...update, state, error }
+                  : update,
+              ),
+            },
+      ),
+    );
+  }
+
+  async function resolveProfileUpdate(
+    messageId: string,
+    update: ChatProfileUpdateState,
+    action: "confirm" | "dismiss",
+  ) {
+    updateProfileUpdateState(messageId, update.programSlug, "saving");
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          messageId,
+          programSlug: update.programSlug,
+        }),
+      });
+      const payload = (await response.json()) as {
+        error?: string;
+        profileUpdate?: ChatProfileUpdateCard;
+      };
+
+      if (!response.ok || !payload.profileUpdate) {
+        updateProfileUpdateState(
+          messageId,
+          update.programSlug,
+          "error",
+          payload.error ?? "Could not update this experience.",
+        );
+        return;
+      }
+
+      updateProfileUpdateState(
+        messageId,
+        update.programSlug,
+        payload.profileUpdate.state,
+      );
+    } catch {
+      updateProfileUpdateState(
+        messageId,
+        update.programSlug,
+        "error",
+        "Could not update this experience. Please try again.",
+      );
+    }
   }
 
   useEffect(() => {
@@ -329,6 +409,70 @@ export function AdvisorChat({
                           }))
                         }
                       />
+                    ))}
+                  </div>
+                ) : null}
+                {message.profileUpdates?.length ? (
+                  <div className="chat-profile-updates">
+                    {message.profileUpdates.map((update) => (
+                      <div
+                        className="chat-profile-update"
+                        key={`${message.id}-${update.programSlug}`}
+                      >
+                        <div>
+                          <span className="eyebrow">Profile update</span>
+                          <strong>{update.programTitle}</strong>
+                          <p>
+                            {programParticipationStatusLabels[update.status]}
+                            {update.term ? ` · ${update.term}` : ""}
+                          </p>
+                        </div>
+                        {update.state === "saved" ? (
+                          <span className="profile-update-result saved">
+                            Saved to profile
+                          </span>
+                        ) : update.state === "dismissed" ? (
+                          <span className="profile-update-result">Not saved</span>
+                        ) : (
+                          <div className="chat-profile-update-actions">
+                            <button
+                              disabled={update.state === "saving"}
+                              onClick={() =>
+                                void resolveProfileUpdate(
+                                  message.id,
+                                  update,
+                                  "dismiss",
+                                )
+                              }
+                              type="button"
+                            >
+                              Dismiss
+                            </button>
+                            <button
+                              disabled={update.state === "saving"}
+                              onClick={() =>
+                                void resolveProfileUpdate(
+                                  message.id,
+                                  update,
+                                  "confirm",
+                                )
+                              }
+                              type="button"
+                            >
+                              {update.state === "saving"
+                                ? "Saving..."
+                                : update.state === "error"
+                                  ? "Try again"
+                                  : "Confirm"}
+                            </button>
+                          </div>
+                        )}
+                        {update.error && update.state === "error" ? (
+                          <p className="chat-profile-update-error">
+                            {update.error}
+                          </p>
+                        ) : null}
+                      </div>
                     ))}
                   </div>
                 ) : null}
