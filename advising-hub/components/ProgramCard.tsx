@@ -16,6 +16,9 @@ type ProgramCardProps = {
   hideChatAction?: boolean;
   saved?: boolean;
   onSavedChange?: (saved: boolean) => void;
+  initialFollowing?: boolean;
+  following?: boolean;
+  onFollowingChange?: (following: boolean) => void;
 };
 
 export function ProgramCard({
@@ -27,6 +30,9 @@ export function ProgramCard({
   hideChatAction = false,
   saved,
   onSavedChange,
+  initialFollowing = false,
+  following,
+  onFollowingChange,
 }: ProgramCardProps) {
   return (
     <article className={`program-card ${compact ? "compact" : ""}`}>
@@ -90,6 +96,9 @@ export function ProgramCard({
           initialExperience={experience}
           saved={saved}
           onSavedChange={onSavedChange}
+          initialFollowing={initialFollowing}
+          following={following}
+          onFollowingChange={onFollowingChange}
           hideChatAction={hideChatAction}
           programName={program.title}
           programSlug={program.slug}

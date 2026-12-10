@@ -4,6 +4,10 @@ import { AppShell } from "@/components/AppShell";
 import { ProgramCard } from "@/components/ProgramCard";
 import { ProfileEditButton } from "@/components/ProfileEditButton";
 import { ProfileExperiences } from "@/components/ProfileExperiences";
+import {
+  type FollowedProgram,
+  ProfileFollowedPrograms,
+} from "@/components/ProfileFollowedPrograms";
 import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma-client";
@@ -49,6 +53,12 @@ export default async function ProfilePage() {
         statuses: true,
         savedPrograms: { include: { program: { select: { slug: true } } } },
         hiddenPrograms: { include: { program: { select: { slug: true } } } },
+        programSubscriptions: {
+          include: {
+            program: { select: { slug: true, title: true, deadlineDate: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        },
         programParticipations: {
           include: { program: { select: { slug: true, title: true } } },
           orderBy: { updatedAt: "desc" },
@@ -111,6 +121,26 @@ export default async function ProfilePage() {
   );
   const hiddenSlugs = new Set(
     student.hiddenPrograms.map((hidden) => hidden.program.slug),
+  );
+  const programBySlug = new Map(
+    programs.map((program) => [program.slug, program]),
+  );
+  const followedPrograms: FollowedProgram[] = student.programSubscriptions.map(
+    ({ program }) => {
+      const record = programBySlug.get(program.slug);
+
+      return {
+        slug: program.slug,
+        title: record?.title ?? program.title,
+        deadline:
+          record?.deadline ??
+          program.deadlineDate?.toISOString().slice(0, 10) ??
+          undefined,
+      };
+    },
+  );
+  const followedSlugs = new Set(
+    followedPrograms.map((program) => program.slug),
   );
   const experienceBySlug = Object.fromEntries(
     student.programParticipations.map((participation) => [
@@ -230,6 +260,11 @@ export default async function ProfilePage() {
               title: program.title,
             }))}
           />
+
+          <ProfileFollowedPrograms
+            initialEmailUpdatesEnabled={student.emailUpdatesEnabled}
+            initialPrograms={followedPrograms}
+          />
         </div>
 
         <aside className="profile-side">
@@ -249,6 +284,7 @@ export default async function ProfilePage() {
               compact
               experience={experienceBySlug[program.slug]}
               initialSaved={savedSlugs.has(program.slug)}
+              initialFollowing={followedSlugs.has(program.slug)}
               program={program}
               key={program.id}
             />

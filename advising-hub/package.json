@@ -15,7 +15,10 @@
     "db:push": "prisma db push",
     "db:seed": "node prisma/seed.mjs",
     "sync:programs": "node scripts/sync-programs.mjs",
-    "scrape:programs": "node scripts/scrape-programs.mjs"
+    "backfill:subscriptions": "node scripts/backfill-program-subscriptions.mjs",
+    "scrape:programs": "node scripts/scrape-programs.mjs",
+    "reminders:deadlines": "node scripts/create-deadline-reminders.mjs",
+    "emails:program-updates": "node scripts/send-program-update-emails.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

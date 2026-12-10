@@ -91,6 +91,9 @@ model Student {
   major                 String?
   minor                 String?
   needsFunding          Boolean                        @default(false)
+  emailUpdatesEnabled   Boolean                        @default(true)
+  /// Database default fills existing rows on `db push`; used by the email unsubscribe link.
+  unsubscribeToken      String                         @unique @default(dbgenerated("gen_random_uuid()::text"))
   profileSummary        String?
   skillGoals            String?
   cannotDoConstraints   String?
@@ -103,6 +106,8 @@ model Student {
   hiddenPrograms        StudentHiddenProgram[]
   recommendations       StudentProgramRecommendation[]
   programParticipations StudentProgramParticipation[]
+  programSubscriptions  ProgramSubscription[]
+  emailDeliveries       EmailDelivery[]
   createdAt             DateTime                       @default(now())
   updatedAt             DateTime                       @updatedAt
 }
@@ -171,6 +176,8 @@ model Program {
   hiddenByStudents      StudentHiddenProgram[]
   recommendations       StudentProgramRecommendation[]
   studentParticipations StudentProgramParticipation[]
+  subscriptions         ProgramSubscription[]
+  updates               ProgramUpdate[]
   createdAt             DateTime                       @default(now())
   updatedAt             DateTime                       @updatedAt
 
@@ -419,4 +426,62 @@ model StudentProgramRecommendation {
   @@unique([studentId, programId, source])
   @@index([studentId])
   @@index([programId])
+}
+
+model ProgramSubscription {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  programId String
+  program   Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([studentId, programId])
+  @@index([programId])
+}
+
+enum ProgramUpdateType {
+  DEADLINE_EXTENDED
+  DEADLINE_CHANGED
+  DEADLINE_APPROACHING
+  DETAILS_CHANGED
+  REOPENED
+}
+
+model ProgramUpdate {
+  id         String            @id @default(cuid())
+  programId  String
+  program    Program           @relation(fields: [programId], references: [id], onDelete: Cascade)
+  type       ProgramUpdateType
+  oldValue   String?
+  newValue   String?
+  /// Set for deadline reminders (e.g. "<programId>:DEADLINE_APPROACHING:14:2027-01-15") so each is created once.
+  dedupeKey  String?           @unique
+  deliveries EmailDelivery[]
+  createdAt  DateTime          @default(now())
+
+  @@index([programId, createdAt])
+}
+
+enum EmailDeliveryStatus {
+  SENT
+  FAILED
+}
+
+model EmailDelivery {
+  id                String              @id @default(cuid())
+  studentId         String
+  student           Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  programUpdateId   String
+  programUpdate     ProgramUpdate       @relation(fields: [programUpdateId], references: [id], onDelete: Cascade)
+  status            EmailDeliveryStatus
+  sentAt            DateTime?
+  providerMessageId String?
+  error             String?
+  attempts          Int                 @default(1)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@unique([studentId, programUpdateId])
+  @@index([status])
 }
