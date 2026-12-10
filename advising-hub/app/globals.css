@@ -1466,6 +1466,77 @@ select {
   font-weight: 800;
 }
 
+.profile-followed {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  border-top: 1px solid color-mix(in srgb, var(--outline-variant), white 35%);
+  padding-top: 18px;
+  scroll-margin-top: 24px;
+}
+
+.profile-followed-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.profile-followed-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  padding: 11px 12px;
+  background: white;
+}
+
+.profile-followed-item > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.profile-followed-item strong,
+.profile-followed-item small {
+  overflow-wrap: anywhere;
+}
+
+.profile-followed-item small {
+  color: #49454f;
+  font-size: 12px;
+}
+
+.profile-followed-item .program-action {
+  flex: none;
+}
+
+.profile-followed-note,
+.profile-followed-error {
+  margin: 0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.profile-followed-note {
+  background: var(--surface-container);
+  color: #49454f;
+}
+
+.profile-followed-error {
+  background: #fdecea;
+  color: #8c1d18;
+}
+
+.unsubscribed-panel .profile-link-button {
+  justify-self: start;
+}
+
 .experience-dialog {
   width: min(680px, 100%);
 }
@@ -2020,6 +2091,12 @@ select {
     align-self: flex-start;
   }
 
+  .profile-followed-item {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+
   .profile-header {
     flex-direction: column;
   }
@@ -2355,4 +2432,42 @@ select {
   .site-shell[data-page="chat"][data-compact-viewport][data-mobile-input-active] .chat-panel {
     grid-template-rows: minmax(0, 1fr) auto;
   }
+}
+
+/* Chat: "Get email updates" offer under recommended program cards */
+.chat-email-offer {
+  width: min(100%, 620px);
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
+.chat-email-offer button {
+  min-height: 38px;
+  border: 1px solid var(--primary);
+  border-radius: 999px;
+  padding: 0 16px;
+  background: var(--primary);
+  color: white;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.chat-email-offer button:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.chat-email-offer-result {
+  margin: 0;
+  color: #176b3a;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.chat-email-offer-error {
+  margin: 0;
+  color: #8c1d18;
+  font-size: 13px;
+  font-weight: 700;
 }

@@ -8,6 +8,7 @@ import {
   upsertProgramParticipation,
 } from "@/lib/program-participation-service";
 import { prisma } from "@/lib/prisma-client";
+import { parseEmailUpdatesPreference } from "@/lib/program-subscriptions";
 
 type ProfileRequest = {
   firstName?: string;
@@ -278,7 +279,24 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const body = (await request.json()) as ExperienceRequest;
+  const rawBody: unknown = await request.json().catch(() => null);
+  const emailPreference = parseEmailUpdatesPreference(rawBody);
+
+  if (emailPreference) {
+    if ("error" in emailPreference) {
+      return Response.json({ error: emailPreference.error }, { status: 400 });
+    }
+
+    const updated = await prisma.student.update({
+      where: { id: student.id },
+      data: { emailUpdatesEnabled: emailPreference.value },
+      select: { emailUpdatesEnabled: true },
+    });
+
+    return Response.json({ emailUpdatesEnabled: updated.emailUpdatesEnabled });
+  }
+
+  const body = (rawBody ?? {}) as ExperienceRequest;
   const experience = body.experience;
   const programSlug = cleanText(experience?.programSlug);
 

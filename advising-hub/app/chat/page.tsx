@@ -42,6 +42,7 @@ function buildChatContext(profile: StudentProfile, isSignedIn: boolean) {
     profileName: profile.name,
     summary: profileSummary(profile, isSignedIn),
     savedSlugs: [],
+    followedSlugs: [],
   } satisfies ChatPageContext;
 }
 
@@ -59,6 +60,7 @@ async function getChatContext() {
       keywords: true,
       statuses: true,
       savedPrograms: { include: { program: { select: { slug: true } } } },
+      programSubscriptions: { select: { program: { select: { slug: true } } } },
     },
   });
 
@@ -87,6 +89,7 @@ async function getChatContext() {
   return {
     ...buildChatContext(profile, true),
     savedSlugs: student.savedPrograms.map(({ program }) => program.slug),
+    followedSlugs: student.programSubscriptions.map(({ program }) => program.slug),
   };
 }
 
