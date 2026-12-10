@@ -7,9 +7,14 @@ import {
   upsertProgramParticipation,
 } from "@/lib/program-participation-service";
 import { prisma } from "@/lib/prisma-client";
+import {
+  type ProgramInteractionAction,
+  isProgramInteractionAction,
+  subscriptionEffectForAction,
+} from "@/lib/program-subscriptions";
 
 type InteractionRequest = {
-  action?: "save" | "unsave" | "hide" | "unhide" | "participate";
+  action?: ProgramInteractionAction;
   participation?: unknown;
 };
 
@@ -18,12 +23,16 @@ type RouteContext = {
 };
 
 async function getProgramState(studentId: string, programId: string) {
-  const [savedProgram, hiddenProgram, participation] = await Promise.all([
+  const [savedProgram, hiddenProgram, subscription, participation] = await Promise.all([
     prisma.studentSavedProgram.findUnique({
       where: { studentId_programId: { studentId, programId } },
       select: { id: true },
     }),
     prisma.studentHiddenProgram.findUnique({
+      where: { studentId_programId: { studentId, programId } },
+      select: { id: true },
+    }),
+    prisma.programSubscription.findUnique({
       where: { studentId_programId: { studentId, programId } },
       select: { id: true },
     }),
@@ -36,6 +45,7 @@ async function getProgramState(studentId: string, programId: string) {
   return {
     saved: Boolean(savedProgram),
     hidden: Boolean(hiddenProgram),
+    following: Boolean(subscription),
     participation: participation
       ? serializeProgramParticipation(participation)
       : null,
@@ -53,10 +63,7 @@ export async function POST(request: Request, context: RouteContext) {
   const { slug } = await context.params;
   const action = body.action;
 
-  if (
-    !action ||
-    !["save", "unsave", "hide", "unhide", "participate"].includes(action)
-  ) {
+  if (!isProgramInteractionAction(action)) {
     return Response.json({ error: "Action is required." }, { status: 400 });
   }
 
@@ -122,6 +129,24 @@ export async function POST(request: Request, context: RouteContext) {
 
   if (action === "unhide") {
     await prisma.studentHiddenProgram.deleteMany({
+      where: { studentId: student.id, programId: program.id },
+    });
+  }
+
+  // Saving (or following) subscribes to email updates; hiding (or
+  // unfollowing) removes the subscription. Unsaving leaves it unchanged.
+  const subscriptionEffect = subscriptionEffectForAction(action);
+
+  if (subscriptionEffect === "follow") {
+    await prisma.programSubscription.upsert({
+      where: { studentId_programId: { studentId: student.id, programId: program.id } },
+      update: {},
+      create: { studentId: student.id, programId: program.id },
+    });
+  }
+
+  if (subscriptionEffect === "unfollow") {
+    await prisma.programSubscription.deleteMany({
       where: { studentId: student.id, programId: program.id },
     });
   }
