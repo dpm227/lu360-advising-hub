@@ -26,6 +26,7 @@ async function getStudentProgramLists() {
   if (!session?.user?.id || !session.user.email) {
     return {
       savedSlugs: new Set<string>(),
+      followedSlugs: new Set<string>(),
       hiddenSlugs: new Set<string>(),
       chatRecommended: {} as ChatRecommendedPrograms,
       experiences: {} as StudentProgramExperiences,
@@ -47,29 +48,34 @@ async function getStudentProgramLists() {
       },
     });
 
-    const [savedPrograms, hiddenPrograms, chatRecommendations] = await Promise.all([
-      prisma.studentSavedProgram.findMany({
-        where: { studentId: student.id },
-        include: { program: { select: { slug: true } } },
-      }),
-      prisma.studentHiddenProgram.findMany({
-        where: { studentId: student.id },
-        include: { program: { select: { slug: true } } },
-      }),
-      prisma.studentProgramRecommendation.findMany({
-        where: {
-          studentId: student.id,
-          source: RecommendationSource.CHAT,
-          isActive: true,
-        },
-        orderBy: [{ generatedAt: "desc" }, { id: "desc" }],
-        select: {
-          explanation: true,
-          chatThreadId: true,
-          program: { select: { slug: true } },
-        },
-      }),
-    ]);
+    const [savedPrograms, followedPrograms, hiddenPrograms, chatRecommendations] =
+      await Promise.all([
+        prisma.studentSavedProgram.findMany({
+          where: { studentId: student.id },
+          include: { program: { select: { slug: true } } },
+        }),
+        prisma.programSubscription.findMany({
+          where: { studentId: student.id },
+          select: { program: { select: { slug: true } } },
+        }),
+        prisma.studentHiddenProgram.findMany({
+          where: { studentId: student.id },
+          include: { program: { select: { slug: true } } },
+        }),
+        prisma.studentProgramRecommendation.findMany({
+          where: {
+            studentId: student.id,
+            source: RecommendationSource.CHAT,
+            isActive: true,
+          },
+          orderBy: [{ generatedAt: "desc" }, { id: "desc" }],
+          select: {
+            explanation: true,
+            chatThreadId: true,
+            program: { select: { slug: true } },
+          },
+        }),
+      ]);
 
     const chatRecommended: ChatRecommendedPrograms = Object.fromEntries(
       chatRecommendations.map((recommendation) => [
@@ -114,6 +120,9 @@ async function getStudentProgramLists() {
 
     return {
       savedSlugs: new Set(savedPrograms.map((saved) => saved.program.slug)),
+      followedSlugs: new Set(
+        followedPrograms.map((followed) => followed.program.slug),
+      ),
       hiddenSlugs: new Set(hiddenPrograms.map((hidden) => hidden.program.slug)),
       chatRecommended,
       experiences,
@@ -128,6 +137,7 @@ async function getStudentProgramLists() {
 
     return {
       savedSlugs: new Set<string>(),
+      followedSlugs: new Set<string>(),
       hiddenSlugs: new Set<string>(),
       chatRecommended: {} as ChatRecommendedPrograms,
       experiences: {} as StudentProgramExperiences,
@@ -141,6 +151,7 @@ export default async function Home() {
   const [
     {
       savedSlugs,
+      followedSlugs,
       hiddenSlugs,
       chatRecommended,
       experiences,
@@ -178,6 +189,7 @@ export default async function Home() {
       <DiscoverCarousel
         programs={featuredPrograms}
         savedSlugs={[...savedSlugs]}
+        followedSlugs={[...followedSlugs]}
         chatRecommended={chatRecommended}
         experiences={experiences}
       />
@@ -240,6 +252,7 @@ export default async function Home() {
           {visiblePrograms.map((program) => (
             <ProgramCard
               initialSaved={savedSlugs.has(program.slug)}
+              initialFollowing={followedSlugs.has(program.slug)}
               chatRecommendation={chatRecommended[program.slug]}
               experience={experiences[program.slug]}
               program={program}

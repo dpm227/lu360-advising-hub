@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { signIn, useSession } from "next-auth/react";
 import { AppShell } from "@/components/AppShell";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
 import { ProgramCard } from "@/components/ProgramCard";
@@ -15,6 +16,16 @@ import { programs, type ProgramRecord } from "@/lib/program-data";
 import { MOBILE_QUERY, useMobileViewport } from "@/lib/use-mobile-viewport";
 import type { ChatProfileUpdateCard } from "@/lib/chat-profile-updates";
 import { programParticipationStatusLabels } from "@/lib/program-participation";
+import {
+  emailUpdateButtonLabel,
+  emailUpdateOfferState,
+} from "@/lib/chat-email-offer";
+
+type EmailOfferProgress = {
+  busy?: boolean;
+  completed?: boolean;
+  error?: string;
+};
 
 type ChatProfileUpdateState = Omit<ChatProfileUpdateCard, "state"> & {
   state: "pending" | "saving" | "saved" | "dismissed" | "error";
@@ -34,6 +45,7 @@ export type ChatPageContext = {
   profileName: string;
   summary: string;
   savedSlugs: string[];
+  followedSlugs: string[];
 };
 
 type AdvisorChatProps = {
@@ -101,6 +113,12 @@ export function AdvisorChat({
   const [isLoadingThread, setIsLoadingThread] = useState(Boolean(initialThreadId));
   const [isSending, setIsSending] = useState(false);
   const [savedBySlug, setSavedBySlug] = useState<Record<string, boolean>>({});
+  const [followingBySlug, setFollowingBySlug] = useState<Record<string, boolean>>({});
+  const [emailOfferByMessage, setEmailOfferByMessage] = useState<
+    Record<string, EmailOfferProgress>
+  >({});
+  const emailOfferBusyRef = useRef(new Set<string>());
+  const { status: sessionStatus } = useSession();
   const didAutoSendRef = useRef(false);
   const contextRef = useRef(context);
   const shellRef = useRef<HTMLElement>(null);
@@ -210,6 +228,126 @@ export function AdvisorChat({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void sendMessage(input);
+  }
+
+  function isFollowing(slug: string) {
+    return followingBySlug[slug] ?? context.followedSlugs.includes(slug);
+  }
+
+  function setEmailOfferProgress(messageId: string, progress: EmailOfferProgress) {
+    setEmailOfferByMessage((current) => ({ ...current, [messageId]: progress }));
+  }
+
+  async function followMessagePrograms(message: Message) {
+    if (sessionStatus !== "authenticated") {
+      void signIn("google");
+      return;
+    }
+
+    if (emailOfferBusyRef.current.has(message.id)) {
+      return;
+    }
+
+    const slugs = (message.programs ?? [])
+      .map((program) => program.slug)
+      .filter((slug) => !isFollowing(slug));
+
+    if (slugs.length === 0) {
+      setEmailOfferProgress(message.id, { completed: true });
+      return;
+    }
+
+    emailOfferBusyRef.current.add(message.id);
+    setEmailOfferProgress(message.id, { busy: true });
+
+    const results = await Promise.all(
+      slugs.map(async (slug) => {
+        try {
+          const response = await fetch(
+            `/api/programs/${encodeURIComponent(slug)}/interaction`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "follow" }),
+            },
+          );
+          if (!response.ok) return { slug, following: false };
+          const payload = (await response.json()) as { following?: boolean };
+          return { slug, following: payload.following === true };
+        } catch {
+          return { slug, following: false };
+        }
+      }),
+    );
+
+    const followed = results.filter((result) => result.following);
+    if (followed.length > 0) {
+      setFollowingBySlug((current) => ({
+        ...current,
+        ...Object.fromEntries(followed.map(({ slug }) => [slug, true])),
+      }));
+    }
+
+    const failedCount = results.length - followed.length;
+    emailOfferBusyRef.current.delete(message.id);
+    setEmailOfferProgress(
+      message.id,
+      failedCount === 0
+        ? { completed: true }
+        : {
+            error:
+              failedCount === results.length
+                ? "Couldn't turn on email updates. Please try again."
+                : `Couldn't turn on email updates for ${failedCount} of ${results.length} programs. Please try again.`,
+          },
+    );
+  }
+
+  function renderEmailOffer(message: Message) {
+    const programSlugs = (message.programs ?? []).map((program) => program.slug);
+    const progress = emailOfferByMessage[message.id] ?? {};
+    const state = progress.busy
+      ? "offer"
+      : emailUpdateOfferState(
+          programSlugs,
+          isFollowing,
+          Boolean(progress.completed),
+        );
+
+    if (state === "hidden") {
+      return null;
+    }
+
+    if (state === "done") {
+      return (
+        <div className="chat-email-offer">
+          <p className="chat-email-offer-result" role="status">
+            {emailUpdateButtonLabel(programSlugs.length, "done")}
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="chat-email-offer">
+        <button
+          aria-busy={progress.busy || undefined}
+          disabled={progress.busy}
+          onClick={() => void followMessagePrograms(message)}
+          type="button"
+        >
+          {emailUpdateButtonLabel(
+            programSlugs.length,
+            progress.busy ? "busy" : "offer",
+          )}
+        </button>
+        {progress.error ? (
+          <p className="chat-email-offer-error" role="alert">
+            {progress.error}
+          </p>
+        ) : null}
+      </div>
+    );
   }
 
   function updateProfileUpdateState(
@@ -408,10 +546,20 @@ export function AdvisorChat({
                             [program.slug]: saved,
                           }))
                         }
+                        following={isFollowing(program.slug)}
+                        onFollowingChange={(following) =>
+                          setFollowingBySlug((current) => ({
+                            ...current,
+                            [program.slug]: following,
+                          }))
+                        }
                       />
                     ))}
                   </div>
                 ) : null}
+                {message.role === "assistant" && message.programs?.length
+                  ? renderEmailOffer(message)
+                  : null}
                 {message.profileUpdates?.length ? (
                   <div className="chat-profile-updates">
                     {message.profileUpdates.map((update) => (

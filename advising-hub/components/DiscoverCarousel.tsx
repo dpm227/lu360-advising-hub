@@ -19,6 +19,7 @@ export type FeaturedProgramMatch = {
 type DiscoverCarouselProps = {
   programs: FeaturedProgramMatch[];
   savedSlugs: string[];
+  followedSlugs: string[];
   chatRecommended: ChatRecommendedPrograms;
   experiences: StudentProgramExperiences;
 };
@@ -39,11 +40,13 @@ function formatDate(date?: string) {
 export function DiscoverCarousel({
   programs,
   savedSlugs,
+  followedSlugs,
   chatRecommended,
   experiences,
 }: DiscoverCarouselProps) {
   const [selectedSlug, setSelectedSlug] = useState(programs[0]?.program.slug);
   const [savedBySlug, setSavedBySlug] = useState<Record<string, boolean>>({});
+  const [followingBySlug, setFollowingBySlug] = useState<Record<string, boolean>>({});
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const selectedIndex = Math.max(
@@ -232,6 +235,16 @@ export function DiscoverCarousel({
                 }
                 onSavedChange={(saved) =>
                   setSavedBySlug((current) => ({ ...current, [selectedProgram.slug]: saved }))
+                }
+                following={
+                  followingBySlug[selectedProgram.slug] ??
+                  followedSlugs.includes(selectedProgram.slug)
+                }
+                onFollowingChange={(following) =>
+                  setFollowingBySlug((current) => ({
+                    ...current,
+                    [selectedProgram.slug]: following,
+                  }))
                 }
                 programName={selectedProgram.title}
                 programSlug={selectedProgram.slug}

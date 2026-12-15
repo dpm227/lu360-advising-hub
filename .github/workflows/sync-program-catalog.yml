@@ -55,3 +55,19 @@ jobs:
 
       - name: Sync program catalog to Supabase
         run: npm run sync:programs
+
+      - name: Create deadline reminders
+        run: npm run reminders:deadlines
+
+      - name: Send program update emails
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          if [ -z "$RESEND_API_KEY" ]; then
+            echo "RESEND_API_KEY is not set; running program update emails as a dry run (nothing is sent or recorded)."
+            npm run emails:program-updates -- --dry-run
+          else
+            npm run emails:program-updates
+          fi

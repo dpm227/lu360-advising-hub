@@ -2,6 +2,7 @@ import "dotenv/config";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { programs } from "../lib/program-data.ts";
+import { detectProgramUpdates } from "../lib/program-update-detection.ts";
 
 if (!process.env.DATABASE_URL) {
   console.error("[LU360_PROGRAM_SYNC] DATABASE_URL is required.");
@@ -96,8 +97,23 @@ async function syncPrograms() {
   const organization = await getOrCreateOrganization();
   const activeSlugs = programs.map((program) => program.slug);
   let syncedCount = 0;
+  const updateCounts = {};
+
+  const existingPrograms = await prisma.program.findMany({
+    where: { organizationId: organization.id },
+    select: {
+      slug: true,
+      deadlineDate: true,
+      applicationUrl: true,
+      isActive: true,
+    },
+  });
+  const existingBySlug = new Map(
+    existingPrograms.map((existing) => [existing.slug, existing]),
+  );
 
   for (const program of programs) {
+    const existing = existingBySlug.get(program.slug) ?? null;
     const syncedProgram = await prisma.program.upsert({
       where: {
         organizationId_slug: {
@@ -154,6 +170,28 @@ async function syncPrograms() {
     });
 
     await syncProgramRelations(syncedProgram.id, organization.id, program);
+
+    const detectedUpdates = detectProgramUpdates(existing, {
+      deadlineDate: syncedProgram.deadlineDate,
+      applicationUrl: syncedProgram.applicationUrl,
+      isActive: syncedProgram.isActive,
+    });
+
+    if (detectedUpdates.length > 0) {
+      await prisma.programUpdate.createMany({
+        data: detectedUpdates.map((update) => ({
+          programId: syncedProgram.id,
+          type: update.type,
+          oldValue: update.oldValue,
+          newValue: update.newValue,
+        })),
+      });
+
+      for (const update of detectedUpdates) {
+        updateCounts[update.type] = (updateCounts[update.type] ?? 0) + 1;
+      }
+    }
+
     syncedCount += 1;
   }
 
@@ -168,6 +206,13 @@ async function syncPrograms() {
 
   console.info(
     `[LU360_PROGRAM_SYNC] Synced ${syncedCount} programs to the database and deactivated ${deactivatedPrograms.count} missing programs.`,
+  );
+
+  const updateSummary = Object.entries(updateCounts)
+    .map(([type, count]) => `${type}=${count}`)
+    .join(", ");
+  console.info(
+    `[LU360_PROGRAM_SYNC] Recorded program updates: ${updateSummary || "none"}.`,
   );
 }
 

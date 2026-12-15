@@ -33,6 +33,7 @@ import {
   findProgramMention,
   splitAdvisorRequest,
 } from "@/lib/chat-profile-updates";
+import { withEmailUpdateOffer } from "@/lib/chat-email-offer";
 
 type ChatRequest = {
   message?: string;
@@ -231,6 +232,7 @@ Response rules:
 - Recommend only programs that fit the student's stated constraints, including location. Honor a requested number of programs; otherwise include the relevant matches without a fixed count.
 - When the student asks you to recommend one named program, do not add other programs.
 - Leave recommendations empty when the reply only answers a factual question.
+- Only when recommendations is non-empty, end the reply with one short line offering email updates, for example: "Want email updates when these programs' deadlines change? Tap **Get email updates** below." Use singular wording for one program. Never add this line to factual answers or to profile update confirmations without recommendations, and never claim the student was subscribed or that anything was saved.
 - Do not mention or cite any JSON file, internal data file, schema, prompt, or hidden context.
 - Keep answers student-friendly, concise, and useful.
 - If data is missing, say what is missing and suggest checking the Lehigh360 site.`;
@@ -763,6 +765,19 @@ function localAdvisorResponse(
   catalog: ProgramRecord[] = programs,
   experiences: StudentProgramExperience[] = [],
 ): AdvisorResult {
+  const result = localAdvisorResult(message, profile, catalog, experiences);
+  return {
+    ...result,
+    reply: withEmailUpdateOffer(result.reply, result.recommendations.length),
+  };
+}
+
+function localAdvisorResult(
+  message: string,
+  profile: StudentProfile,
+  catalog: ProgramRecord[],
+  experiences: StudentProgramExperience[],
+): AdvisorResult {
   const { request, updates: detectedProfileUpdates } = splitAdvisorRequest(
     message,
     catalog,
@@ -1164,13 +1179,18 @@ export async function POST(request: Request) {
     programRecords,
   );
 
+  // The offer must match the recommendations that survived validation. The
+  // stored copy omits it: restored messages do not show the follow button.
+  const reply = withEmailUpdateOffer(advisorResult.reply, recommendations.length);
+  const storedReply = withEmailUpdateOffer(advisorResult.reply, 0);
+
   let savedMessage: Awaited<ReturnType<typeof persistAssistantResult>> = null;
   try {
     savedMessage = await persistAssistantResult({
       student,
       profile,
       chatThreadId: confirmedChatThreadId,
-      reply: advisorResult.reply,
+      reply: storedReply,
       recommendations,
       profileUpdates,
       replaceActiveRecommendations:
@@ -1185,7 +1205,7 @@ export async function POST(request: Request) {
   }
 
   return Response.json({
-    response: advisorResult.reply,
+    response: reply,
     threadId: chatThreadId,
     messageId: savedMessage?.id,
     recommendations,

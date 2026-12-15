@@ -19,10 +19,13 @@ type ProgramActionsProps = {
   initialExperience?: StudentProgramExperience;
   saved?: boolean;
   onSavedChange?: (saved: boolean) => void;
+  initialFollowing?: boolean;
+  following?: boolean;
+  onFollowingChange?: (following: boolean) => void;
   hideChatAction?: boolean;
 };
 
-type ProgramAction = "save" | "unsave";
+type ProgramAction = "save" | "unsave" | "follow" | "unfollow";
 
 export function ProgramActions({
   programName,
@@ -33,6 +36,9 @@ export function ProgramActions({
   initialExperience,
   saved: savedOverride,
   onSavedChange,
+  initialFollowing = false,
+  following: followingOverride,
+  onFollowingChange,
   hideChatAction = false,
 }: ProgramActionsProps) {
   const { status: sessionStatus } = useSession();
@@ -40,6 +46,8 @@ export function ProgramActions({
   const isDiscover = usePathname() === "/";
   const [localSaved, setSaved] = useState(initialSaved);
   const saved = savedOverride ?? localSaved;
+  const [localFollowing, setFollowing] = useState(initialFollowing);
+  const following = followingOverride ?? localFollowing;
   const [isBusy, setIsBusy] = useState(false);
   const [isRefreshing, startRefresh] = useTransition();
   const [localExperience, setExperience] = useState(initialExperience);
@@ -69,10 +77,19 @@ export function ProgramActions({
 
       const payload = (await response.json()) as {
         saved?: boolean;
+        following?: boolean;
       };
 
-      setSaved(Boolean(payload.saved));
-      onSavedChange?.(Boolean(payload.saved));
+      if (action === "save" || action === "unsave") {
+        setSaved(Boolean(payload.saved));
+        onSavedChange?.(Boolean(payload.saved));
+      }
+
+      // Saving auto-follows, so reflect the server's follow state after any action.
+      if (typeof payload.following === "boolean") {
+        setFollowing(payload.following);
+        onFollowingChange?.(payload.following);
+      }
     } finally {
       setIsBusy(false);
     }
@@ -133,6 +150,20 @@ export function ProgramActions({
           onClick={() => updateProgram(saved ? "unsave" : "save")}
         >
           {saved ? "Saved" : "Save"}
+        </button>
+        <button
+          aria-pressed={following}
+          className={following ? "program-action active" : "program-action"}
+          disabled={isBusy || isRefreshing}
+          title={
+            following
+              ? "You get email updates about this program. Click to stop."
+              : "Get an email when this program's deadline changes, it reopens, or its deadline is close."
+          }
+          type="button"
+          onClick={() => updateProgram(following ? "unfollow" : "follow")}
+        >
+          {following ? "Following" : "Follow updates"}
         </button>
         {applicationUrl ? (
           <a
